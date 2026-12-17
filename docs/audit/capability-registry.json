@@ -5,8 +5,9 @@
     "baseline_premiere_handler_declarations": 52,
     "baseline_ae_case_declarations": 51,
     "premiere_handler_declarations": 57,
-    "ae_case_declarations": 55,
-    "known_gap_groups": 14
+    "ae_case_declarations": 58,
+    "known_gap_groups": 14,
+    "offline_runtime_contracts": 7
   },
   "scope": "Tracked native declarations and known gap groups; user feature universe is still unbounded by host evidence",
   "advertised_external_catalog": "docs/audit/crafting-advertised-capabilities.json",
@@ -4677,6 +4678,168 @@
       ]
     },
     {
+      "id": "after-effects.extendscript.inspectRenderQueue",
+      "version": 1,
+      "application": "After Effects",
+      "category": "rendering",
+      "name": "inspectRenderQueue",
+      "introduced_since_baseline": true,
+      "supported_application_versions": {
+        "per_operation_certified": []
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "after-effects.extendscript"
+      ],
+      "permissions": [
+        "local_authorized_adobe_host"
+      ],
+      "native_api_references": [
+        "https://ae-scripting.docsforadobe.dev/"
+      ],
+      "alternative_execution_methods": [
+        "desktop_accessibility",
+        "adobe_scripting_where_available"
+      ],
+      "implementation_references": [
+        "runtime/ae_rpc.py#inspectRenderQueue"
+      ],
+      "input_schema": {
+        "envelope_reference": "schemas/ae_action_plan.schema.json",
+        "known_required_fields": {}
+      },
+      "output_schema": {
+        "type": "object",
+        "operation_specific_schema_available": false
+      },
+      "preconditions": [
+        "compatible_host"
+      ],
+      "expected_state_changes": [],
+      "verification_strategy": "Inspect typed native output",
+      "recovery_strategy": "Retry read after connection restored",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_BUT_HOST_PENDING",
+      "verification_status": "NOT_RUN",
+      "evidence": [
+        "Source declaration in runtime/ae_rpc.py"
+      ],
+      "remaining_limitations": [
+        "Host scenario and full operation-specific input/output contracts are pending"
+      ]
+    },
+    {
+      "id": "after-effects.extendscript.listEffects",
+      "version": 1,
+      "application": "After Effects",
+      "category": "effects",
+      "name": "listEffects",
+      "introduced_since_baseline": true,
+      "supported_application_versions": {
+        "per_operation_certified": []
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "after-effects.extendscript"
+      ],
+      "permissions": [
+        "local_authorized_adobe_host"
+      ],
+      "native_api_references": [
+        "https://ae-scripting.docsforadobe.dev/"
+      ],
+      "alternative_execution_methods": [
+        "desktop_accessibility",
+        "adobe_scripting_where_available"
+      ],
+      "implementation_references": [
+        "runtime/ae_rpc.py#listEffects"
+      ],
+      "input_schema": {
+        "envelope_reference": "schemas/ae_action_plan.schema.json",
+        "known_required_fields": {}
+      },
+      "output_schema": {
+        "type": "object",
+        "operation_specific_schema_available": false
+      },
+      "preconditions": [
+        "compatible_host"
+      ],
+      "expected_state_changes": [],
+      "verification_strategy": "Inspect typed native output",
+      "recovery_strategy": "Retry read after connection restored",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_BUT_HOST_PENDING",
+      "verification_status": "NOT_RUN",
+      "evidence": [
+        "Source declaration in runtime/ae_rpc.py"
+      ],
+      "remaining_limitations": [
+        "Host scenario and full operation-specific input/output contracts are pending"
+      ]
+    },
+    {
+      "id": "after-effects.extendscript.listFonts",
+      "version": 1,
+      "application": "After Effects",
+      "category": "host",
+      "name": "listFonts",
+      "introduced_since_baseline": true,
+      "supported_application_versions": {
+        "per_operation_certified": []
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "after-effects.extendscript"
+      ],
+      "permissions": [
+        "local_authorized_adobe_host"
+      ],
+      "native_api_references": [
+        "https://ae-scripting.docsforadobe.dev/"
+      ],
+      "alternative_execution_methods": [
+        "desktop_accessibility",
+        "adobe_scripting_where_available"
+      ],
+      "implementation_references": [
+        "runtime/ae_rpc.py#listFonts"
+      ],
+      "input_schema": {
+        "envelope_reference": "schemas/ae_action_plan.schema.json",
+        "known_required_fields": {}
+      },
+      "output_schema": {
+        "type": "object",
+        "operation_specific_schema_available": false
+      },
+      "preconditions": [
+        "compatible_host"
+      ],
+      "expected_state_changes": [],
+      "verification_strategy": "Inspect typed native output",
+      "recovery_strategy": "Retry read after connection restored",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_BUT_HOST_PENDING",
+      "verification_status": "NOT_RUN",
+      "evidence": [
+        "Source declaration in runtime/ae_rpc.py"
+      ],
+      "remaining_limitations": [
+        "Host scenario and full operation-specific input/output contracts are pending"
+      ]
+    },
+    {
       "id": "after-effects.extendscript.moveProperty",
       "version": 1,
       "application": "After Effects",
@@ -6588,6 +6751,388 @@
       ],
       "remaining_limitations": [
         "Host scenario and full operation-specific input/output contracts are pending"
+      ]
+    },
+    {
+      "id": "runtime.rpc.correlate",
+      "version": 1,
+      "application": "Adobe bridge",
+      "category": "protocol",
+      "name": "Correlated local requests and typed outcomes",
+      "supported_application_versions": {},
+      "operating_systems": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Python runtime"
+      ],
+      "permissions": [
+        "authorized local job and source access"
+      ],
+      "native_api_references": [
+        "docs/audit/capability-discovery.md"
+      ],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/orchestrator.py"
+      ],
+      "input_schema": {
+        "contract_reference": "runtime/orchestrator.py"
+      },
+      "output_schema": {
+        "type": "object",
+        "contract_reference": "tests/test_rpc_protocol.py"
+      },
+      "preconditions": [
+        "compatible runtime dependencies",
+        "explicitly authorized inputs"
+      ],
+      "expected_state_changes": [
+        "Inspect session, generation, IDs and deadline delivery"
+      ],
+      "verification_strategy": "Inspect session, generation, IDs and deadline delivery",
+      "recovery_strategy": "Check preserved evidence and reconcile partial execution before retry",
+      "test_references": [
+        "tests/test_rpc_protocol.py"
+      ],
+      "implementation_status": "IMPLEMENTED_AND_OFFLINE_VERIFIED",
+      "verification_status": "PASS_OFFLINE",
+      "evidence": [
+        "tests/test_rpc_protocol.py",
+        "docs/audit/final-review.md"
+      ],
+      "remaining_limitations": [
+        "Evidence is scoped to the named regression or production scenario"
+      ]
+    },
+    {
+      "id": "runtime.execution.resume",
+      "version": 1,
+      "application": "Execution runtime",
+      "category": "recovery",
+      "name": "Durable verified operation resume",
+      "supported_application_versions": {},
+      "operating_systems": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Python runtime"
+      ],
+      "permissions": [
+        "authorized local job and source access"
+      ],
+      "native_api_references": [
+        "docs/audit/capability-discovery.md"
+      ],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/execute_plan.py"
+      ],
+      "input_schema": {
+        "contract_reference": "runtime/execute_plan.py"
+      },
+      "output_schema": {
+        "type": "object",
+        "contract_reference": "tests/test_execution_safety.py"
+      },
+      "preconditions": [
+        "compatible runtime dependencies",
+        "explicitly authorized inputs"
+      ],
+      "expected_state_changes": [
+        "Reread verified outcome and compare input/output digests"
+      ],
+      "verification_strategy": "Reread verified outcome and compare input/output digests",
+      "recovery_strategy": "Check preserved evidence and reconcile partial execution before retry",
+      "test_references": [
+        "tests/test_execution_safety.py"
+      ],
+      "implementation_status": "IMPLEMENTED_AND_OFFLINE_VERIFIED",
+      "verification_status": "PASS_OFFLINE",
+      "evidence": [
+        "tests/test_execution_safety.py",
+        "docs/audit/final-review.md"
+      ],
+      "remaining_limitations": [
+        "Evidence is scoped to the named regression or production scenario"
+      ]
+    },
+    {
+      "id": "runtime.host.discover",
+      "version": 1,
+      "application": "Adobe desktop",
+      "category": "inspection",
+      "name": "Installation inventory and native catalog probes",
+      "supported_application_versions": {},
+      "operating_systems": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Python runtime"
+      ],
+      "permissions": [
+        "authorized local job and source access"
+      ],
+      "native_api_references": [
+        "docs/audit/capability-discovery.md"
+      ],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/discover_hosts.py"
+      ],
+      "input_schema": {
+        "contract_reference": "runtime/discover_hosts.py"
+      },
+      "output_schema": {
+        "type": "object",
+        "contract_reference": "tests/test_host_discovery.py"
+      },
+      "preconditions": [
+        "compatible runtime dependencies",
+        "explicitly authorized inputs"
+      ],
+      "expected_state_changes": [
+        "Inspect machine state; licensed catalog response pending"
+      ],
+      "verification_strategy": "Inspect machine state; licensed catalog response pending",
+      "recovery_strategy": "Check preserved evidence and reconcile partial execution before retry",
+      "test_references": [
+        "tests/test_host_discovery.py"
+      ],
+      "implementation_status": "IMPLEMENTED_AND_OFFLINE_VERIFIED",
+      "verification_status": "PASS_OFFLINE",
+      "evidence": [
+        "tests/test_host_discovery.py",
+        "docs/audit/final-review.md"
+      ],
+      "remaining_limitations": [
+        "Evidence is scoped to the named regression or production scenario"
+      ]
+    },
+    {
+      "id": "runtime.qc.measure",
+      "version": 1,
+      "application": "Media QC",
+      "category": "analysis",
+      "name": "Required stream, decode, audio, aspect and subtitle checks",
+      "supported_application_versions": {},
+      "operating_systems": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Python runtime"
+      ],
+      "permissions": [
+        "authorized local job and source access"
+      ],
+      "native_api_references": [
+        "docs/audit/capability-discovery.md"
+      ],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "scripts/qc.py"
+      ],
+      "input_schema": {
+        "contract_reference": "scripts/qc.py"
+      },
+      "output_schema": {
+        "type": "object",
+        "contract_reference": "tests/test_media_evidence.py"
+      },
+      "preconditions": [
+        "compatible runtime dependencies",
+        "explicitly authorized inputs"
+      ],
+      "expected_state_changes": [
+        "Probe and decode actual media, evaluate independent acceptance criteria"
+      ],
+      "verification_strategy": "Probe and decode actual media, evaluate independent acceptance criteria",
+      "recovery_strategy": "Check preserved evidence and reconcile partial execution before retry",
+      "test_references": [
+        "tests/test_media_evidence.py"
+      ],
+      "implementation_status": "IMPLEMENTED_AND_OFFLINE_VERIFIED",
+      "verification_status": "PASS_OFFLINE",
+      "evidence": [
+        "tests/test_media_evidence.py",
+        "docs/audit/final-review.md"
+      ],
+      "remaining_limitations": [
+        "Evidence is scoped to the named regression or production scenario"
+      ]
+    },
+    {
+      "id": "runtime.delivery.verify",
+      "version": 1,
+      "application": "Production",
+      "category": "delivery",
+      "name": "Journal-bound technical delivery verification",
+      "supported_application_versions": {},
+      "operating_systems": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Python runtime"
+      ],
+      "permissions": [
+        "authorized local job and source access"
+      ],
+      "native_api_references": [
+        "docs/audit/capability-discovery.md"
+      ],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/verify_delivery.py"
+      ],
+      "input_schema": {
+        "contract_reference": "schemas/delivery_contract.schema.json"
+      },
+      "output_schema": {
+        "type": "object",
+        "contract_reference": "tests/test_delivery_gate.py"
+      },
+      "preconditions": [
+        "compatible runtime dependencies",
+        "explicitly authorized inputs"
+      ],
+      "expected_state_changes": [
+        "Reverify immutable digests and fresh per-deliverable QC"
+      ],
+      "verification_strategy": "Reverify immutable digests and fresh per-deliverable QC",
+      "recovery_strategy": "Check preserved evidence and reconcile partial execution before retry",
+      "test_references": [
+        "tests/test_delivery_gate.py"
+      ],
+      "implementation_status": "IMPLEMENTED_AND_OFFLINE_VERIFIED",
+      "verification_status": "PASS_OFFLINE",
+      "evidence": [
+        "tests/test_delivery_gate.py",
+        "docs/audit/final-review.md"
+      ],
+      "remaining_limitations": [
+        "Evidence is scoped to the named regression or production scenario"
+      ]
+    },
+    {
+      "id": "runtime.mcp.inspect",
+      "version": 1,
+      "application": "MCP",
+      "category": "integration",
+      "name": "Local read-only MCP job and Premiere inspection",
+      "supported_application_versions": {},
+      "operating_systems": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Python runtime"
+      ],
+      "permissions": [
+        "authorized local job and source access"
+      ],
+      "native_api_references": [
+        "docs/audit/capability-discovery.md"
+      ],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/mcp_server.py"
+      ],
+      "input_schema": {
+        "contract_reference": "runtime/mcp_server.py"
+      },
+      "output_schema": {
+        "type": "object",
+        "contract_reference": "tests/test_mcp_server.py"
+      },
+      "preconditions": [
+        "compatible runtime dependencies",
+        "explicitly authorized inputs"
+      ],
+      "expected_state_changes": [
+        "Negotiate and call tools over real stdio and Streamable HTTP"
+      ],
+      "verification_strategy": "Negotiate and call tools over real stdio and Streamable HTTP",
+      "recovery_strategy": "Check preserved evidence and reconcile partial execution before retry",
+      "test_references": [
+        "tests/test_mcp_server.py"
+      ],
+      "implementation_status": "IMPLEMENTED_AND_OFFLINE_VERIFIED",
+      "verification_status": "PASS_OFFLINE",
+      "evidence": [
+        "tests/test_mcp_server.py",
+        "docs/audit/final-review.md"
+      ],
+      "remaining_limitations": [
+        "Evidence is scoped to the named regression or production scenario"
+      ]
+    },
+    {
+      "id": "filmcraft.workflow.single-camera",
+      "version": 1,
+      "application": "FilmCraft",
+      "category": "workflow",
+      "name": "Linked single-camera cut and validated render",
+      "supported_application_versions": {
+        "tested": [
+          "FilmCraft 0.21.1"
+        ]
+      },
+      "operating_systems": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Python runtime"
+      ],
+      "permissions": [
+        "authorized local job and source access"
+      ],
+      "native_api_references": [
+        "docs/audit/capability-discovery.md"
+      ],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/produce_single_camera.py"
+      ],
+      "input_schema": {
+        "contract_reference": "runtime/produce_single_camera.py"
+      },
+      "output_schema": {
+        "type": "object",
+        "contract_reference": "tests/test_produce_single_camera.py"
+      },
+      "preconditions": [
+        "compatible runtime dependencies",
+        "explicitly authorized inputs"
+      ],
+      "expected_state_changes": [
+        "Reopen editable project and verify timeline and decode deliverable"
+      ],
+      "verification_strategy": "Reopen editable project and verify timeline and decode deliverable",
+      "recovery_strategy": "Check preserved evidence and reconcile partial execution before retry",
+      "test_references": [
+        "tests/test_produce_single_camera.py"
+      ],
+      "implementation_status": "IMPLEMENTED_AND_OFFLINE_VERIFIED",
+      "verification_status": "PASS_OFFLINE",
+      "evidence": [
+        "tests/test_produce_single_camera.py",
+        "docs/audit/final-review.md"
+      ],
+      "remaining_limitations": [
+        "Evidence is scoped to the named regression or production scenario"
       ]
     },
     {

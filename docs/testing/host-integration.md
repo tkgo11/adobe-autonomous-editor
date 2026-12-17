@@ -10,3 +10,7 @@ Cloud 실행은 Linux x86_64였다. Premiere Pro, After Effects, Media Encoder �
 - [After Effects 실행 명령과 계약](after-effects-host.md)
 
 `disposable Adobe host tests` 워크플로는 `adobe-disposable` 라벨이 지정된 Windows 또는 macOS 전용 자체 호스팅 러너를 사용한다. 러너에 라이선스 및 위 문서의 도구를 구성한 뒤 필요한 Adobe 실행 파일, 출력 프리셋, 로컬 브리지 자격 증명 **파일 경로**를 저장소 변수로 지정한다. 워크플로는 생성된 증거를 러너의 `host-evidence` 디렉터리에 둔다.
+
+## 기능 카탈로그 수집
+
+`python runtime/discover_hosts.py`는 설치 파일과 읽을 수 있는 버전을 기록한다. 실제 호스트 기능을 조사하려면 실행 중인 Premiere 브리지에 `--premiere-secret-file JOB/runtime/bridge-secret.txt`를 전달하거나, 라이선스가 있는 After Effects 호스트에 `--probe-after-effects --offset 0 --limit 100`을 명시한다. After Effects 렌더 큐와 템플릿의 조사는 활성 상태의 저장된 프로젝트 파일을 `--ae-project-path`로 명시해야 한다. 컴퓨터의 실제 응답이 있어야 카탈로그가 채워지며, 해당 카탈로그의 개별 명령 편집 검증은 호스트 시나리오에서 수행한다.

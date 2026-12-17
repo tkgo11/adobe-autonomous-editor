@@ -114,6 +114,45 @@ def gap_entries():
     ]
 
 
+def runtime_entries():
+    verified = [
+        ("runtime.rpc.correlate", "Adobe bridge", "protocol", "Correlated local requests and typed outcomes",
+         "runtime/orchestrator.py", "tests/test_rpc_protocol.py", "Inspect session, generation, IDs and deadline delivery"),
+        ("runtime.execution.resume", "Execution runtime", "recovery", "Durable verified operation resume",
+         "runtime/execute_plan.py", "tests/test_execution_safety.py", "Reread verified outcome and compare input/output digests"),
+        ("runtime.host.discover", "Adobe desktop", "inspection", "Installation inventory and native catalog probes",
+         "runtime/discover_hosts.py", "tests/test_host_discovery.py", "Inspect machine state; licensed catalog response pending"),
+        ("runtime.qc.measure", "Media QC", "analysis", "Required stream, decode, audio, aspect and subtitle checks",
+         "scripts/qc.py", "tests/test_media_evidence.py", "Probe and decode actual media, evaluate independent acceptance criteria"),
+        ("runtime.delivery.verify", "Production", "delivery", "Journal-bound technical delivery verification",
+         "runtime/verify_delivery.py", "tests/test_delivery_gate.py", "Reverify immutable digests and fresh per-deliverable QC"),
+        ("runtime.mcp.inspect", "MCP", "integration", "Local read-only MCP job and Premiere inspection",
+         "runtime/mcp_server.py", "tests/test_mcp_server.py", "Negotiate and call tools over real stdio and Streamable HTTP"),
+        ("filmcraft.workflow.single-camera", "FilmCraft", "workflow", "Linked single-camera cut and validated render",
+         "runtime/produce_single_camera.py", "tests/test_produce_single_camera.py", "Reopen editable project and verify timeline and decode deliverable"),
+    ]
+    entries = []
+    for capability_id, app, group, name, implementation, test, verification in verified:
+        entries.append({
+            "id": capability_id, "version": 1, "application": app, "category": group, "name": name,
+            "supported_application_versions": {"tested": ["FilmCraft 0.21.1"]} if app == "FilmCraft" else {},
+            "operating_systems": ["Linux", "Windows", "macOS"],
+            "dependencies": ["Python runtime"], "permissions": ["authorized local job and source access"],
+            "native_api_references": ["docs/audit/capability-discovery.md"],
+            "alternative_execution_methods": [], "implementation_references": [implementation],
+            "input_schema": {"contract_reference": "schemas/delivery_contract.schema.json" if group == "delivery" else implementation},
+            "output_schema": {"type": "object", "contract_reference": test},
+            "preconditions": ["compatible runtime dependencies", "explicitly authorized inputs"],
+            "expected_state_changes": [verification], "verification_strategy": verification,
+            "recovery_strategy": "Check preserved evidence and reconcile partial execution before retry",
+            "test_references": [test], "implementation_status": "IMPLEMENTED_AND_OFFLINE_VERIFIED",
+            "verification_status": "PASS_OFFLINE",
+            "evidence": [test, "docs/audit/final-review.md"],
+            "remaining_limitations": ["Evidence is scoped to the named regression or production scenario"],
+        })
+    return entries
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
@@ -129,14 +168,15 @@ def main():
         "https://ae-scripting.docsforadobe.dev/", "schemas/ae_action_plan.schema.json",
     )
     gaps = gap_entries()
+    runtime = runtime_entries()
     payload = {
         "schema_version": 1,
         "baseline": BASELINE,
         "counts": {"baseline_premiere_handler_declarations": premiere_before, "baseline_ae_case_declarations": ae_before,
-                   "premiere_handler_declarations": len(premiere), "ae_case_declarations": len(ae), "known_gap_groups": len(gaps)},
+                   "premiere_handler_declarations": len(premiere), "ae_case_declarations": len(ae), "known_gap_groups": len(gaps), "offline_runtime_contracts": len(runtime)},
         "scope": "Tracked native declarations and known gap groups; user feature universe is still unbounded by host evidence",
         "advertised_external_catalog": "docs/audit/crafting-advertised-capabilities.json",
-        "capabilities": premiere + ae + gaps,
+        "capabilities": premiere + ae + runtime + gaps,
     }
     expected = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     if options.check:

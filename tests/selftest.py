@@ -181,7 +181,8 @@ def main():
             if download:
                 raise RuntimeError("transfer failed")
             return {"title": "Licensed clip", "license": "CC BY 4.0"}
-    with tempfile.TemporaryDirectory() as media_dir, patch.dict(sys.modules, {"yt_dlp": SimpleNamespace(YoutubeDL=FailedTransfer)}):
+    with tempfile.TemporaryDirectory() as media_dir, patch.dict(sys.modules, {"yt_dlp": SimpleNamespace(YoutubeDL=FailedTransfer)}), \
+            patch.object(asset_download, "require_public_endpoint"):
         try:
             asset_download.download("https://example.com/clip", Path(media_dir))
             raise AssertionError("failed transfer was accepted")
@@ -204,7 +205,8 @@ def main():
             return {"id": "42", "extractor_key": "Example", "ext": "mp4"}
         def prepare_filename(self, info):
             return str(self.path)
-    with tempfile.TemporaryDirectory() as media_dir, patch.dict(sys.modules, {"yt_dlp": SimpleNamespace(YoutubeDL=ReplacingTransfer)}):
+    with tempfile.TemporaryDirectory() as media_dir, patch.dict(sys.modules, {"yt_dlp": SimpleNamespace(YoutubeDL=ReplacingTransfer)}), \
+            patch.object(asset_download, "require_public_endpoint"):
         stale = Path(media_dir) / "source/downloads/Example/42.mp4"
         stale.parent.mkdir(parents=True)
         stale.write_bytes(b"corrupt")

@@ -74,7 +74,7 @@ JS_RUNTIME = r'''
       (PAYLOAD.expectedProjectPath&&active===pathKey(new File(PAYLOAD.expectedProjectPath).fsName));
   }
   function requireProjectScope(op){
-    if(op==="projectInfo"||op==="newProject"||op==="openProject")return;
+    if(op==="projectInfo"||op==="listEffects"||op==="listFonts"||op==="newProject"||op==="openProject")return;
     if(!PAYLOAD.jobRoot&&(op==="inspectComp"||op==="inspectProperty"))return;
     if(!authorizedProject())throw new Error("Active project is outside the authorized AE job or project identity");
   }
@@ -379,10 +379,55 @@ JS_RUNTIME = r'''
     if(!active||active.id!==a.expect.activeItemId)throw new Error("Menu command postcondition did not match");
     return {activeItemId:active.id};
   }
+  function catalogPage(action, total){
+    var offset=action.offset===undefined?0:action.offset;
+    var limit=action.limit===undefined?100:action.limit;
+    return {available:true, offset:offset, limit:limit, total:total, items:[]};
+  }
+  function inspectEffects(action){
+    var effects=app.effects;
+    if(!effects||typeof effects.length!=="number")return {available:false, reason:"Host does not report the installed effect catalog"};
+    var page=catalogPage(action,effects.length);
+    for(var i=page.offset;i<effects.length&&page.items.length<page.limit;i++){
+      var effect=effects[i];
+      page.items.push({matchName:effect.matchName,displayName:effect.displayName,category:effect.category,version:effect.version});
+    }
+    return page;
+  }
+  function inspectFonts(action){
+    if(!app.fonts||!app.fonts.allFonts)return {available:false, reason:"Fonts API requires a compatible After Effects host"};
+    var families=app.fonts.allFonts, total=0;
+    for(var i=0;i<families.length;i++)total+=families[i].length;
+    var page=catalogPage(action,total), index=0;
+    for(i=0;i<families.length&&page.items.length<page.limit;i++){
+      for(var j=0;j<families[i].length&&page.items.length<page.limit;j++,index++){
+        if(index<page.offset)continue;
+        var font=families[i][j];
+        page.items.push({postScriptName:font.postScriptName,familyName:font.familyName,styleName:font.styleName});
+      }
+    }
+    return page;
+  }
+  function inspectRenderQueue(action){
+    var queue=app.project.renderQueue, page=catalogPage(action,queue.numItems);
+    for(var i=page.offset+1;i<=queue.numItems&&page.items.length<page.limit;i++){
+      var row=queue.item(i), modules=[];
+      for(var j=1;j<=row.numOutputModules;j++){
+        var module=row.outputModule(j);
+        modules.push({index:j,path:module.file?module.file.fsName:null,templates:module.templates});
+      }
+      page.items.push({index:i,compId:row.comp.id,compName:row.comp.name,status:row.status,
+        render:row.render,templates:row.templates,outputModules:modules});
+    }
+    return page;
+  }
   function doAction(a){
     var c,l,p,e,rq,om,indices,details={op:a.op,ok:true};
     switch(a.op){
       case "projectInfo": details.project=projectIdentity();details.hostVersion=app.version;details.hostBuild=app.buildName;break;
+      case "listEffects": details.effects=inspectEffects(a);break;
+      case "listFonts": details.fonts=inspectFonts(a);break;
+      case "inspectRenderQueue": details.renderQueue=inspectRenderQueue(a);break;
       case "inspectComp": details.composition=inspectComp(comp(a.comp));break;
       case "inspectProperty": c=comp(a.comp);l=layer(c,a);details.property=inspectProperty(prop(l,a.path));break;
       case "newProject":
@@ -490,7 +535,7 @@ JS_RUNTIME = r'''
       var nextAction=PAYLOAD.actions[i];
       requireProjectScope(nextAction.op);
       currentAction=nextAction;
-      var standalone=/^(newProject|openProject|closeProject|save|saveAs|renderQueueRender|projectInfo|inspectComp|inspectProperty)$/.test(currentAction.op);
+      var standalone=/^(newProject|openProject|closeProject|save|saveAs|renderQueueRender|projectInfo|listEffects|listFonts|inspectRenderQueue|inspectComp|inspectProperty)$/.test(currentAction.op);
       if(standalone&&openedUndo){openedUndo=false;app.endUndoGroup();}
       if(!standalone&&!openedUndo){app.beginUndoGroup(PAYLOAD.undoGroup||"Autonomous Editor");openedUndo=true;}
       result.actions.push(doAction(currentAction));
@@ -537,6 +582,10 @@ def _prepare_plan(plan: dict, *, allow_menu_commands: bool = False) -> dict:
         op = action["op"]
         if op not in SUPPORTED_OPERATIONS:
             raise ValueError(f"Unsupported AE action: {op}")
+        if op in {"listEffects", "listFonts", "inspectRenderQueue"}:
+            for name, low, high in (("offset", 0, 100000), ("limit", 1, 500)):
+                if name in action and (type(action[name]) is not int or not low <= action[name] <= high):
+                    raise ValueError(f"{op} {name} must be an integer from {low} to {high}")
         if op == "executeMenuCommand" and action.get("authorized") is True and not allow_menu_commands:
             raise ValueError("AE menu commands require separate operator authorization")
         if op in {"setProperty", "addKeyframe", "inspectProperty", "setExpression"}:

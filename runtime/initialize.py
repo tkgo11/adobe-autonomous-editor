@@ -82,8 +82,10 @@ def valid_download_cache(entry: dict, job: Path) -> bool:
     paths = entry.get("paths", [])
     if not paths or not isinstance(entry.get("rights"), dict):
         return False
-    root = (job / "source/downloads").resolve()
+    root = job / "source/downloads"
     try:
+        if root != root.resolve(strict=True):
+            return False
         return all(
             Path(p).is_file() and Path(p).stat().st_size > 0
             and Path(p).resolve().is_relative_to(root)

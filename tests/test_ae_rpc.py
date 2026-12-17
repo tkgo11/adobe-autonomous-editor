@@ -18,7 +18,7 @@ import ae_rpc
 class GeneratedJSXTests(unittest.TestCase):
     def run_plan(self, actions, host, *, result_name="result.json", managed=False, fixture_scope=False, **plan):
         with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
+            base = Path(directory).resolve(strict=True)
             result = base / result_name
             script = base / "runner.js"
             if managed:
@@ -191,6 +191,42 @@ app.project = {file: {fsName: path.join(base, 'checkpoint.aep')}, dirty: false, 
 """, managed=True)
         self.assertTrue(output["ok"], output)
         self.assertEqual(state, {"option": 2})
+
+    def test_host_catalogs_enumerate_native_effect_and_font_metadata_without_app_changes(self):
+        output, state = self.run_plan([
+            {"op": "listEffects", "limit": 1, "offset": 1},
+            {"op": "listFonts", "limit": 1},
+        ], """
+app.beginUndoGroup = () => { state.opened = true; };
+app.effects = [
+  {displayName: "First", matchName: "ADBE First", category: "Color", version: "1.0"},
+  {displayName: "Second", matchName: "ADBE Second", category: "Color", version: "2.0"}
+];
+app.fonts = {allFonts: [[{familyName: "Fixture", styleName: "Regular", postScriptName: "Fixture-Regular"}]]};
+""")
+        self.assertTrue(output["ok"], output)
+        effects, fonts = output["actions"]
+        self.assertEqual(effects["effects"]["total"], 2)
+        self.assertEqual(effects["effects"]["items"][0]["matchName"], "ADBE Second")
+        self.assertEqual(fonts["fonts"]["items"][0]["postScriptName"], "Fixture-Regular")
+        self.assertEqual(state, {})
+
+    def test_render_queue_list_requires_explicit_project_and_reads_templates(self):
+        host = """
+app.project = {file: {fsName: "/job.aep"}, renderQueue: {numItems: 1, item() {
+  return {status: 1, render: true, comp: {id: 11, name: "Fixture"},
+    templates: ["Best Settings"], numOutputModules: 1, outputModule() {
+      return {file: null, templates: ["Lossless"]};
+    }};
+}}};
+"""
+        rejected, _ = self.run_plan([{"op": "inspectRenderQueue"}], host)
+        self.assertFalse(rejected["ok"])
+        report, _ = self.run_plan([{"op": "inspectRenderQueue"}], host, expectedProjectPath="/job.aep")
+        self.assertTrue(report["ok"], report)
+        item = report["actions"][0]["renderQueue"]["items"][0]
+        self.assertEqual(item["compId"], 11)
+        self.assertEqual(item["outputModules"][0]["templates"], ["Lossless"])
 
     def test_comp_snapshot_contains_native_id_and_layer_identity(self):
         output, _ = self.run_plan([{"op": "inspectComp", "comp": 41}], """
