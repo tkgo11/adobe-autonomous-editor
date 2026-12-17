@@ -1049,14 +1049,33 @@ const handlers = {
 
   async addVideoTransition(args) {
     const p = await activeProject(args); const s = await sequenceByGuid(p, args.sequenceGuid);
-    const { item } = await timelineItem(s, { ...args, mediaType: "video" });
+    const { item, track } = await timelineItem(s, { ...args, mediaType: "video" });
+    if (args.position !== undefined && !["start", "end"].includes(args.position)) throw new Error("Invalid clip transition edge");
+    const duration = tick(args.durationSeconds ?? 0.25);
+    if (duration.seconds <= 0) throw new Error("Transition duration must be positive");
+    const type = ppro.Constants.TrackItemType.TRANSITION;
+    if (type === undefined) throw new Error("Transition item inspection is unavailable");
+    const count = track.getTrackItems(type, false).length;
+    const atStart = args.position !== "end";
+    const boundary = BigInt((await (atStart ? item.getStartTime() : item.getEndTime())).ticks);
     const trans = ppro.TransitionFactory.createVideoTransition(args.matchName);
     const opts = new ppro.AddTransitionOptions()
-      .setApplyToStart(args.position !== "end")
-      .setDuration(tick(args.durationSeconds || 0.25))
+      .setApplyToStart(atStart)
+      .setDuration(duration)
       .setForceSingleSided(!!args.forceSingleSided)
       .setTransitionAlignment(Number(args.alignment || 0));
-    transact(p, item.createAddVideoTransitionAction(trans, opts), "Add video transition"); return { ok: true };
+    transact(p, item.createAddVideoTransitionAction(trans, opts), "Add video transition");
+    const transitions = track.getTrackItems(type, false);
+    verify(transitions.length === count + 1, "new video transition in target track");
+    let matchCount = 0;
+    for (const transition of transitions) {
+      const start = BigInt((await transition.getStartTime()).ticks);
+      const end = BigInt((await transition.getEndTime()).ticks);
+      if (start <= boundary && end >= boundary && end - start === BigInt(duration.ticks)) matchCount++;
+    }
+    verify(matchCount === 1, "transition span and edge");
+    return { added: true, duration: timeSnapshot(duration), position: atStart ? "start" : "end",
+      requestedMatchName: args.matchName, verification: "new_transition_span" };
   },
 
   async insertMogrt(args) {

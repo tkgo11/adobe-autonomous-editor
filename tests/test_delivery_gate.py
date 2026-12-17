@@ -91,6 +91,36 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertNotEqual(accepted["receipt"], repeated["receipt"])
 
+    def test_unrelated_action_cannot_treat_unchanged_media_as_produced(self):
+        self.record_real_plan()
+        baseline = self.video.read_bytes()
+        plan = self.job / "plans/inspect-existing.json"
+        plan.write_text(json.dumps({"actions": [{
+            "engine": "shell",
+            "argv": [sys.executable, "-c", "from pathlib import Path; import sys; Path(sys.argv[1]).touch()",
+                     str(self.job / "side-effect.txt")],
+            "verify": {"engine": "artifact", "path": str(self.video),
+                       "assertions": [{"path": "/exists", "op": "eq", "value": True}]},
+        }]}), encoding="utf-8")
+        result = subprocess.run([
+            sys.executable, str(ROOT / "runtime/execute_plan.py"), str(plan), "--job-root", str(self.job),
+            "--skill-root", str(ROOT), "--allow-shell",
+        ], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+        self.assertEqual(self.video.read_bytes(), baseline)
+        code, receipt = self.gate()
+        self.assertEqual(code, 2, receipt)
+        self.assertIn("produced", receipt["error"])
+
+    def test_unverified_report_prefix_cannot_claim_completed_plan(self):
+        self.record_real_plan()
+        shortened = json.loads(self.report.read_text())
+        shortened["phaseHistory"].pop()
+        self.report.write_text(json.dumps(shortened))
+        code, receipt = self.gate()
+        self.assertEqual(code, 2, receipt)
+        self.assertIn("disagrees with its journal", receipt["error"])
+
     def test_required_native_and_creative_claims_remain_blocked(self):
         self.record_real_plan()
         self.set_contract(nativeProjectRequired=True, creativeReviewRequired=True)

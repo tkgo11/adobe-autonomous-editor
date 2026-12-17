@@ -75,9 +75,19 @@ class Journal:
                     "operation_key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, "
                     "state TEXT NOT NULL, evidence TEXT)"
                 )
+                database.execute("CREATE TABLE IF NOT EXISTS verified_reports (report_digest TEXT PRIMARY KEY)")
                 yield cls(database)
             finally:
                 database.close()
+
+    def record_verified_report(self, report):
+        with self.database:
+            self.database.execute("INSERT OR IGNORE INTO verified_reports VALUES (?)", (_digest(report),))
+
+    def has_verified_report(self, report):
+        return self.database.execute(
+            "SELECT 1 FROM verified_reports WHERE report_digest = ?", (_digest(report),)
+        ).fetchone() is not None
 
     def validate_keys(self, operations):
         for key, fingerprint in operations:

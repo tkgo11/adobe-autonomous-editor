@@ -428,6 +428,26 @@ class DispatchTests(unittest.TestCase):
             self.assertFalse(output["ok"], output)
             self.assertEqual(output["outcome"], "UNKNOWN_OUTCOME")
 
+    def test_dispatch_uses_private_validated_script_snapshot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = Path(directory).resolve() / "result.json"
+            source = result.with_suffix(".jsx")
+            original = ae_rpc.compile_jsx({"actions": []}, result)
+            source.write_text(original, encoding="utf-8")
+
+            def observe(command, **kwargs):
+                dispatched = Path(command[-1])
+                self.assertNotEqual(dispatched, source)
+                source.write_text("replaced after validation", encoding="utf-8")
+                self.assertEqual(dispatched.read_text(encoding="utf-8"), original)
+                return Mock(poll=Mock(return_value=1))
+
+            with patch.object(ae_rpc.platform, "system", return_value="Windows"), patch.object(
+                ae_rpc.subprocess, "Popen", side_effect=observe
+            ):
+                report = ae_rpc.dispatch("AfterFX.exe", source, result, timeout=0.1)
+            self.assertEqual(report["outcome"], "UNKNOWN_OUTCOME")
+
     def test_mac_dispatch_uses_documented_script_event_and_separate_jsx_argument(self):
         bundle = PurePosixPath('/Applications/Adobe After Effects 2025/Adobe After Effects 2025.app')
         binary = bundle / "Contents/MacOS/After Effects"

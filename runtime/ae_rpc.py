@@ -6,7 +6,7 @@ not expressible here, the parent skill may generate a reviewed one-off JSX or us
 UI fallback, then verify the rendered result.
 """
 from __future__ import annotations
-import argparse, json, math, platform, re, subprocess, time, uuid
+import argparse, json, math, platform, re, subprocess, tempfile, time, uuid
 from pathlib import Path, PurePosixPath
 
 JS_RUNTIME = r'''
@@ -678,14 +678,21 @@ def dispatch(afterfx: str, jsx_path: Path, result_path: Path, timeout: float, *,
         plan, declared_result, execution_id = json.loads(match[1]), json.loads(match[2]), match[3]
         if declared_result != str(result_path) or _compiled_script(_prepare_plan(plan, allow_menu_commands=allow_menu_commands), result_path, execution_id) != jsx:
             raise ValueError("JSX does not match its generated action plan and result path")
-        command = dispatch_command(afterfx, jsx_path, system=platform.system())
     except (OSError, ValueError) as exc:
         return failure("INVALID_DISPATCH", str(exc))
 
     try:
-        process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError as exc:
+        with tempfile.TemporaryDirectory(prefix="aae-ae-dispatch-") as directory:
+            immutable_script = Path(directory).resolve() / "dispatch.jsx"
+            immutable_script.write_text(jsx, encoding="utf-8")
+            command = dispatch_command(afterfx, immutable_script, system=platform.system())
+            process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return wait_for_result(process, result_path, plan, execution_id, timeout, failure)
+    except (OSError, ValueError) as exc:
         return failure("LAUNCH_FAILED", str(exc))
+
+
+def wait_for_result(process, result_path, plan, execution_id, timeout, failure):
     deadline = time.monotonic() + timeout
     observed_error = None
     while time.monotonic() < deadline:

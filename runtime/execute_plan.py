@@ -452,6 +452,16 @@ class Executor:
         if mutation and engine not in EVIDENCE_ENGINES and not checks:
             return {"ok": False, "outcome": "NOT_DISPATCHED", "error": "mutation requires verification"}
 
+        try:
+            required_artifact = premiere_output_path(self.job, action) if engine == "premiere" else None
+            if required_artifact is not None and not any(
+                check["engine"] == "artifact" and check.get("durable", True)
+                and job_path(self.job, check["path"]) == required_artifact for check in checks
+            ):
+                raise ValueError("Premiere export requires a durable artifact check of its exact output path")
+        except (OSError, ValueError) as exc:
+            return {"ok": False, "outcome": "NOT_DISPATCHED", "error": str(exc)}
+
         attempts = []
         retries = action.get("retries", 0)
         for attempt in range(retries + 1):
@@ -461,6 +471,12 @@ class Executor:
                 before = {path: file_signature(path) for path in files}
                 inputs = evidence_inputs(action) if files else []
                 input_stamps = [artifact_stamp(path) for path in inputs]
+                output_candidates = {
+                    str(path): artifact_stamp(path) for path in (
+                        job_path(self.job, check["path"]) for check in checks
+                        if check["engine"] == "artifact" and check.get("durable", True)
+                    )
+                } if mutation else {}
                 if any(not stamp["exists"] for stamp in input_stamps):
                     raise ValueError("Evidence input media or specification is missing")
             except (OSError, ValueError) as exc:
@@ -491,11 +507,22 @@ class Executor:
             if checks and on_verify:
                 on_verify()
             verification = self.verify(checks)
-            if all(row.get("ok") is True for row in verification):
+            verified = all(row.get("ok") is True for row in verification)
+            if verified and required_artifact is not None:
+                try:
+                    current = artifact_stamp(required_artifact)
+                    verified = (current["exists"] and required_artifact.stat().st_size > 0
+                                and current != output_candidates[str(required_artifact)])
+                except OSError:
+                    verified = False
+            if verified:
                 evidence = {**result, "verification": verification} if verification else result
+                observed = reviewed_artifacts(checks, verification)
+                produced = [stamp for stamp in observed if stamp["exists"] and stamp != output_candidates.get(stamp["path"])]
                 return {
                     "ok": True, "outcome": "VERIFIED", "selected": "primary", "result": evidence, "attempts": attempts,
-                    "durableArtifacts": result.get("artifactDigests", []) + reviewed_artifacts(checks, verification),
+                    "durableArtifacts": result.get("artifactDigests", []) + observed,
+                    "producedArtifacts": result.get("artifactDigests", []) + produced if mutation else [],
                     "durableInputs": result.get("inputDigests", []),
                     "durableChecks": [check for check in checks if check["engine"] != "artifact" and check.get("durable")],
                 }
@@ -512,7 +539,7 @@ class Executor:
                     "ok": True, "outcome": "VERIFIED", "selected": f"fallback[{index}]",
                     "result": candidate["result"], "attempts": attempts, "fallbacks": fallbacks,
                     "durableArtifacts": candidate["durableArtifacts"], "durableChecks": candidate["durableChecks"],
-                    "durableInputs": candidate["durableInputs"],
+                    "durableInputs": candidate["durableInputs"], "producedArtifacts": candidate["producedArtifacts"],
                 }
             if candidate.get("outcome") == "UNKNOWN_OUTCOME":
                 return {
@@ -520,6 +547,24 @@ class Executor:
                     "attempts": attempts, "fallbacks": fallbacks,
                 }
         return {"ok": False, "outcome": "NOT_DISPATCHED", "result": result, "attempts": attempts, "fallbacks": fallbacks}
+
+
+def premiere_output_path(job, action):
+    op, args = action.get("op"), action.get("args", {})
+    if op == "exportSequence":
+        output = args.get("outputFile")
+    elif op == "exportTimelineInterchange":
+        output = args.get("path")
+    elif op == "exportFrame":
+        filename = Path(args["filename"])
+        if filename.is_absolute() or len(filename.parts) != 1:
+            raise ValueError("Premiere frame filename must be a single file name")
+        output = Path(args["filepath"]) / filename
+    else:
+        return None
+    if not output or not Path(output).is_absolute():
+        raise ValueError("Premiere export requires an absolute output file in the job")
+    return job_path(job, output)
 
 
 def job_path(job, value):
@@ -668,13 +713,15 @@ def _unknown_outcome(previous):
 def run_plan(executor, plan, plan_path, output, policy):
     actions = plan["actions"]
     operations = operation_records(actions, plan_path, policy)
-    payload = {"ok": False, "editorPolicy": policy, "results": [], "phaseHistory": []}
+    payload = {"reportFormat": 1, "ok": False, "editorPolicy": policy, "results": [], "phaseHistory": []}
 
     def phase(status, operation_key=None):
         payload["status"] = status
         payload["phaseHistory"].append({
             "status": status, "at": time.time(), "operationKey": operation_key,
         })
+        if status == "PLAN_VERIFIED":
+            journal.record_verified_report(payload)
         atomic_report(output, payload)
 
     with Journal.open(executor.job) as journal:
@@ -700,7 +747,7 @@ def run_plan(executor, plan, plan_path, output, policy):
                             "ok": True, "outcome": "VERIFIED", "selected": "reconciled",
                             "before": previous["before"], "verification": after,
                             "durableArtifacts": reviewed_artifacts(checks, after),
-                            "durableInputs": [],
+                            "durableInputs": [], "producedArtifacts": [],
                             "durableChecks": [check for check in checks if check["engine"] != "artifact" and check.get("durable")],
                         }
                         journal.result(key, result["outcome"], result)
@@ -774,8 +821,19 @@ def main():
             for path in [*evidence_inputs(action), *(evidence_paths(job, action["engine"], action)
                          if action["engine"] in EVIDENCE_ENGINES else [])]
         }
+        evidence_paths_in_plan.update(
+            job_path(job, action["path"]) for action in _walk_actions(plan["actions"]) if action["engine"] == "artifact"
+        )
         if out in evidence_paths_in_plan:
             raise ValueError("Execution report cannot overwrite action evidence or inputs")
+        if out.exists():
+            previous = _read_json(out)
+            if previous.get("reportFormat") != 1 and not (
+                previous.get("editorPolicy") in ("crafting-first", "adobe-only")
+                and isinstance(previous.get("phaseHistory"), list)
+                and isinstance(previous.get("results"), list)
+            ):
+                raise ValueError("Existing path is not an execution report")
         payload = run_plan(ex, plan, plan_path, out, editor_policy)
     except (OSError, ValueError, RuntimeError) as exc:
         raise SystemExit(f"Execution failed for job {job}: {exc}") from exc

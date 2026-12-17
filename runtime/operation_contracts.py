@@ -45,6 +45,8 @@ OPERATION_FIELDS = {
     "insertProjectItem": {"projectItemId": "identity", "timeSeconds": "time"},
     "setProjectItemInOut": {"projectItemId": "identity", "inSeconds": "time", "outSeconds": "time"},
     "editTrackItem": {},
+    "duplicateTrackItem": {"timeOffsetSeconds": "time"},
+    "removeTrackItems": {},
     "setTrackMute": {"trackIndex": "index", "muted": "bool"},
     "addMarker": {"startSeconds": "time"},
     "setSequenceRange": {},
@@ -55,16 +57,16 @@ OPERATION_FIELDS = {
     "insertMogrt": {"timeSeconds": "time"},
     "importAEComps": {"aepPath": "text"},
     "exportFrame": {"timeSeconds": "time", "filename": "text", "filepath": "text", "width": "positive", "height": "positive"},
-    "exportSequence": {},
+    "exportSequence": {"outputFile": "text"},
     "exportTimelineInterchange": {"path": "text"},
 }
 PREMIERE_SEQUENCE_MUTATIONS = frozenset({
     "openSequence", "setActiveSequence", "deleteSequence", "closeSequence", "duplicateSequence",
-    "setSequenceQuality", "renameTrack", "insertProjectItem", "editTrackItem", "setTrackMute",
+    "setSequenceQuality", "renameTrack", "insertProjectItem", "editTrackItem", "duplicateTrackItem", "removeTrackItems", "setTrackMute",
     "addMarker", "setSequenceRange", "setPlayhead", "addEffect", "setEffectParam", "addVideoTransition",
     "insertMogrt", "exportFrame", "exportSequence", "exportTimelineInterchange",
 })
-PREMIERE_CLIP_MUTATIONS = frozenset({"editTrackItem", "addEffect", "setEffectParam", "addVideoTransition"})
+PREMIERE_CLIP_MUTATIONS = frozenset({"editTrackItem", "duplicateTrackItem", "addEffect", "setEffectParam", "addVideoTransition"})
 
 AFTER_EFFECTS_FIELDS = {
     "openProject": {"path": "text"}, "saveAs": {"path": "text"}, "importFile": {"path": "text"},
@@ -186,6 +188,18 @@ def validate_action(action, location, *, strict=False, depth=0, inherited_checks
                 if not isinstance(selection, dict):
                     _fail(location, "timeline mutation requires an inspected itemSelector")
                 _fields(selection, {"trackId": "identity", "projectItemId": "identity", "startTicks": "text"}, location)
+        if op == "removeTrackItems":
+            selections = args.get("items")
+            if not isinstance(selections, list) or not selections or len(selections) > 1000:
+                _fail(location, "removeTrackItems requires between 1 and 1000 inspected clip identities")
+            for selection in selections:
+                if not isinstance(selection, dict) or selection.get("mediaType") not in ("video", "audio"):
+                    _fail(location, "clip removal identity requires an audio or video mediaType")
+                _fields(selection, {"trackId": "index", "projectItemId": "text", "startTicks": "text"}, location)
+                if re.fullmatch(r"-?\d+", selection["startTicks"]) is None:
+                    _fail(location, "clip removal startTicks must be an integer string")
+            if "ripple" in args and type(args["ripple"]) is not bool:
+                _fail(location, "ripple must be boolean")
         if op == "insertMogrt" and not _text(args.get("path")):
             _fields(args, {"libraryName": "text", "elementName": "text"}, location)
         if op == "addEffect":

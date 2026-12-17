@@ -9,6 +9,8 @@ import sys
 from pathlib import Path
 from urllib.parse import urlparse
 
+from job_files import open_job_log, write_text_atomically
+
 
 def read_json(path: Path, default=None):
     try:
@@ -52,7 +54,7 @@ def start_broker(
     state = job / "runtime/broker-state.json"
     log_path = job / "logs/broker.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    log = log_path.open("a", encoding="utf-8")
+    log = open_job_log(log_path)
     kwargs = {}
     if platform.system() == "Windows":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -63,7 +65,7 @@ def start_broker(
             stderr=log,
             **kwargs,
         )
-    (job / "runtime/broker.pid").write_text(str(proc.pid), encoding="utf-8")
+    write_text_atomically(job / "runtime/broker.pid", str(proc.pid))
     return proc
 
 def broker_start_allowed(status):

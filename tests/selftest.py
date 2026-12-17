@@ -351,8 +351,9 @@ def main():
     check(bootstrap._runtime_imports("nt") == ("websockets", "jsonschema", "psutil", "pywinauto", "pyautogui"), "Windows runtime reuse probe omitted desktop dependencies")
     check(bootstrap._runtime_imports("posix") == ("websockets", "jsonschema", "psutil"), "non-Windows runtime probe includes Windows-only dependencies")
     with tempfile.TemporaryDirectory() as state_test_temp:
-        readonly_home = Path(state_test_temp) / "readonly-home"
-        fallback_temp = Path(state_test_temp) / "fallback-temp"
+        state_root = Path(state_test_temp).resolve()
+        readonly_home = state_root / "readonly-home"
+        fallback_temp = state_root / "fallback-temp"
         fallback_temp.mkdir()
         original_access = os.access
         with mock.patch.object(initializer.Path, "home", return_value=readonly_home):
@@ -364,10 +365,10 @@ def main():
         if os.name != "nt":
             check(fallback_one.stat().st_mode & 0o777 == 0o700, "machine state fallback is not private to the current user")
         if os.name != "nt":
-            link_temp = Path(state_test_temp) / "link-temp"
+            link_temp = state_root / "link-temp"
             link_temp.mkdir()
             planted = link_temp / initializer._fallback_machine_state_dir().name
-            attacker_dir = Path(state_test_temp) / "attacker-state"
+            attacker_dir = state_root / "attacker-state"
             attacker_dir.mkdir()
             planted.symlink_to(attacker_dir, target_is_directory=True)
             with mock.patch.object(initializer.Path, "home", return_value=readonly_home):
@@ -482,12 +483,13 @@ def main():
 
     # AE JSX generation: payload text must survive placeholder substitution and
     # ES3 line terminators must be escaped.
+    jsx_result_path = Path(tempfile.gettempdir()).resolve() / "ae-result-selftest.json"
     jsx_src = ae_rpc.compile_jsx(
         {"actions": [{"op": "addTextLayer", "comp": "C", "text": "literal __RESULT_FILE__ and \u2028sep"}]},
-        Path("/tmp/ae-result-selftest.json"),
+        jsx_result_path,
     )
     check("__RESULT_FILE__" in jsx_src, "payload placeholder text was rewritten")
-    check(jsx_src.count("/tmp/ae-result-selftest.json") == 1, "result path must appear exactly once")
+    check(jsx_src.count(ae_rpc.js_string(str(jsx_result_path))) == 1, "result path must appear exactly once")
     check("\u2028" not in jsx_src and "\\u2028" in jsx_src, "U+2028 must be escaped in generated JSX")
 
     for ext, want in {".mxf": "video", ".r3d": "video", ".braw": "video", ".mts": "video",

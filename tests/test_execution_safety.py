@@ -241,6 +241,46 @@ class ExecutionSafetyTests(unittest.TestCase):
         report = json.loads(resumed.stdout)
         self.assertEqual(report["results"][0]["result"]["outcome"], "STALE_EVIDENCE")
 
+    def test_report_cannot_replace_a_probe_target_in_logs(self):
+        metadata = self.job / "logs/manifest.json"
+        metadata.parent.mkdir()
+        metadata.write_text('{"keep": true}', encoding="utf-8")
+        command = self.command([{
+            "engine": "artifact", "path": str(metadata),
+            "assertions": [{"path": "/exists", "op": "eq", "value": True}],
+        }])
+        plan = json.loads(self.plan_path.read_text())
+        self.plan_path.write_text(json.dumps({**plan, "report": str(metadata)}))
+        result = subprocess.run(command, text=True, capture_output=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(json.loads(metadata.read_text()), {"keep": True})
+
+    def test_premiere_sequence_export_rejects_unrelated_postcondition_before_dispatch(self):
+        executor = execute_plan.Executor(self.job, ROOT, "ws://127.0.0.1:8766")
+        action = {"engine": "premiere", "op": "exportSequence", "args": {"outputFile": str(self.job / "movie.mov")},
+                  "verify": {"engine": "premiere", "op": "ping",
+                             "assertions": [{"path": "/result/pong", "op": "eq", "value": True}]}}
+        with patch.object(executor, "primitive") as run:
+            result = executor.execute_action(action)
+        self.assertEqual(result["outcome"], "NOT_DISPATCHED")
+        run.assert_not_called()
+
+    def test_timeline_duplicate_and_removal_contracts_accept_stable_identities(self):
+        selector = {"trackId": 7, "projectItemId": "fixture", "startTicks": "1000"}
+        evidence = {"engine": "premiere", "op": "listTimeline",
+                    "assertions": [{"path": "/result/videoTracks/0/items", "op": "count", "value": 2}]}
+        target = {"projectGuid": "project", "sequenceGuid": "sequence"}
+        actions = [
+            {"engine": "premiere", "op": "duplicateTrackItem", "verify": evidence,
+             "args": {**target, "timeOffsetSeconds": 3, "itemSelector": selector}},
+            {"engine": "premiere", "op": "removeTrackItems", "verify": evidence,
+             "args": {**target, "items": [{**selector, "mediaType": "video"}]}},
+        ]
+        execute_plan.validate_plan({"actions": actions}, strict=True)
+        actions[1]["args"]["items"][0]["startTicks"] = "unmeasured"
+        with self.assertRaisesRegex(SystemExit, "integer string"):
+            execute_plan.validate_plan({"actions": actions}, strict=True)
+
     def test_report_cannot_replace_an_existing_native_project(self):
         project = self.job / "analysis/sentinel.aep"
         project.write_bytes(b"native project")

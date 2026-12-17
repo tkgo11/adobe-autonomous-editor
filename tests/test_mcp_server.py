@@ -46,6 +46,19 @@ class MCPTests(unittest.IsolatedAsyncioTestCase):
             evidence = await session.read_resource("editor://job/execution")
             self.assertIn('"operations":1', evidence.contents[0].text.replace(" ", ""))
 
+    async def test_verified_status_requires_a_matching_read_only_journal_record(self):
+        sys.path.insert(0, str(ROOT / "runtime"))
+        from execution_journal import Journal
+        from mcp_server import _read_status
+
+        report = {"status": "PLAN_VERIFIED", "ok": True,
+                  "results": [{"result": {"ok": True, "outcome": "VERIFIED"}}]}
+        (self.job / "logs/execution-report.json").write_text(json.dumps(report), encoding="utf-8")
+        self.assertEqual(_read_status(self.job)["state"], "BLOCKED")
+        with Journal.open(self.job) as journal:
+            journal.record_verified_report(report)
+        self.assertEqual(_read_status(self.job)["state"], "PLAN_VERIFIED")
+
     async def test_official_stdio_client(self):
         settings = StdioServerParameters(command=sys.executable, args=[str(SERVER), "--job-root", str(self.job)])
         async with stdio_client(settings) as (reader, writer):

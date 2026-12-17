@@ -432,15 +432,16 @@ def acquire(job: Path, needs: list[dict]) -> dict:
         write_rights_report(job, old)
     if output["downloaded"]:
         inventory_path = analysis / "source_inventory.json"
-        scanned = analysis / "supplementary_inventory.json"
-        subprocess.run([sys.executable, str(Path(__file__).with_name("source_inventory.py")),
-                        *output["downloaded"], "--out", str(scanned)], check=True, capture_output=True, text=True)
+        with tempfile.TemporaryDirectory(prefix="stock-inventory-", dir=analysis) as directory:
+            scanned = Path(directory) / "inventory.json"
+            subprocess.run([sys.executable, str(Path(__file__).with_name("source_inventory.py")),
+                            *output["downloaded"], "--out", str(scanned)],
+                           check=True, capture_output=True, text=True, timeout=150)
+            rows = json.loads(scanned.read_text(encoding="utf-8"))["sources"]
         inventory = json.loads(inventory_path.read_text(encoding="utf-8")) if inventory_path.exists() else {"sources": []}
-        rows = json.loads(scanned.read_text(encoding="utf-8"))["sources"]
         paths = {row["path"] for row in rows}
         inventory["sources"] = [row for row in inventory["sources"] if row["path"] not in paths] + rows
-        inventory_path.write_text(json.dumps(inventory, indent=2, ensure_ascii=False), encoding="utf-8")
-        scanned.unlink()
+        write_text_atomically(inventory_path, json.dumps(inventory, indent=2, ensure_ascii=False))
     return output
 
 

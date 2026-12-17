@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runtime"))
 from asset_download import require_public_endpoint, download_directory
-from job_files import write_text_atomically
+from job_files import open_job_log, write_text_atomically
 
 
 class AssetBoundaryTests(unittest.TestCase):
@@ -43,6 +43,8 @@ class AssetBoundaryTests(unittest.TestCase):
                 download_directory(job)
             with self.assertRaises(ValueError):
                 write_text_atomically(job / "report.json", "replacement")
+            with self.assertRaises(ValueError):
+                open_job_log(job / "report.json")
             self.assertEqual(sentinel.read_text(encoding="utf-8"), "preserve")
 
 

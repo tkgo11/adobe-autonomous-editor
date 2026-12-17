@@ -39,3 +39,5 @@ Set `reconcileOnResume: true` on a mutation with an exhaustive postcondition whe
 The report at `logs/execution-report.json` records plan-level `EXECUTING`, `VERIFYING`, `FAILED`, `UNKNOWN_OUTCOME`, and `PLAN_VERIFIED` status. Deliverable quality, native editability, and creative acceptance remain separate production gates.
 
 Actions with the `shell` engine require operator authorization through `--allow-shell` and a `crafting-first` job policy. Reports are JSON files under the job's `logs` directory. A resumed verification compares artifact hashes and the media, specification, and caption input hashes recorded by analysis or QC. A mismatch returns `STALE_EVIDENCE` without invoking the mutation again. Set `durable: false` for an intermediate artifact deliberately replaced by later operations, and supply independent durable verification for every deliverable.
+
+Premiere export plans supply the exact job-scoped output path and a durable typed artifact check that refers to that file. The execution report distinguishes Premiere accepting the request from a new nonempty output file being observed. Technical media validation remains part of delivery acceptance.

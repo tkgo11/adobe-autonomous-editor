@@ -951,7 +951,9 @@
       ],
       "input_schema": {
         "envelope_reference": "schemas/execution_plan.schema.json",
-        "known_required_fields": {}
+        "known_required_fields": {
+          "timeOffsetSeconds": "time"
+        }
       },
       "output_schema": {
         "type": "object",
@@ -1134,7 +1136,9 @@
       ],
       "input_schema": {
         "envelope_reference": "schemas/execution_plan.schema.json",
-        "known_required_fields": {}
+        "known_required_fields": {
+          "outputFile": "text"
+        }
       },
       "output_schema": {
         "type": "object",

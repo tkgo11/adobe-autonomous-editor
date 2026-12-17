@@ -25,7 +25,7 @@ from urllib.parse import urlsplit
 
 from bridge_secret import prepare_secret, save_secret
 from broker_util import read_json, start_broker, broker_start_allowed, premiere_launch_allowed
-from job_files import write_text_atomically
+from job_files import open_job_log, write_text_atomically
 from asset_download import DownloadError, download, is_url, public_url, rights_record, safe_error_message, write_rights_report
 from source_inventory import fingerprint
 from crafting_apps import APPS as CRAFTING_APPS
@@ -647,7 +647,7 @@ def main():
         "notes": notes,
     }
     write_text_atomically((job / "plans/init_state.json"), json.dumps(init, indent=2, ensure_ascii=False))
-    with (job / "logs/initialize.log").open("a", encoding="utf-8") as logf:
+    with open_job_log(job / "logs/initialize.log") as logf:
         logf.write(json.dumps(init, ensure_ascii=False) + "\n")
     history = job / "recovery/init-history" / f"init-{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}.json"
     write_text_atomically(history, json.dumps({"init": init, "capabilities": capabilities}, indent=2, ensure_ascii=False))

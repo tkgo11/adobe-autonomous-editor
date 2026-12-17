@@ -15,13 +15,14 @@ import time
 from pathlib import Path
 
 from broker_util import broker_start_allowed, premiere_launch_allowed, start_broker
+from job_files import open_job_log
 from platform_support import find_adobe_tool, launch_application
 from rpc_client import call
 
 
 def append_event(path: Path, event: dict):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as f:
+    with open_job_log(path) as f:
         f.write(json.dumps(event, ensure_ascii=False) + "\n")
 
 

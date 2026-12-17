@@ -578,3 +578,29 @@ test("setting a source range requires native in and out readback", async () => {
   assert.equal(passed.ok, true);
   assert.equal(passed.result.outPoint.seconds, 3);
 });
+
+test("a transition is verified only after a new item spans the intended boundary", async () => {
+  const effects = [];
+  const target = clipAt("target", 0, { createAddVideoTransitionAction: () => () => {} });
+  const track = { id: 7, getTrackItems: type => type === 1 ? [target] : effects };
+  const project = sequenceWith({ getVideoTrack: async () => track, getVideoTrackCount: async () => 1 });
+  class AddTransitionOptions {
+    setApplyToStart() { return this; }
+    setDuration() { return this; }
+    setForceSingleSided() { return this; }
+    setTransitionAlignment() { return this; }
+  }
+  const run = loadBridge({
+    Constants: { TrackItemType: { CLIP: 1, TRANSITION: 2 } },
+    TransitionFactory: { createVideoTransition: () => ({}) }, AddTransitionOptions
+  }, project);
+  const args = { ...clipArguments(), matchName: "test transition", durationSeconds: 0.5 };
+  const missing = await run("addVideoTransition", args);
+  assert.equal(missing.ok, false);
+  target.createAddVideoTransitionAction = () => () => effects.push({
+    getStartTime: () => time(0), getEndTime: () => time(0.5)
+  });
+  const passed = await run("addVideoTransition", args);
+  assert.equal(passed.ok, true);
+  assert.equal(passed.result.verification, "new_transition_span");
+});

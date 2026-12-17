@@ -84,6 +84,8 @@ def verified_plan(job, journal, report):
     rows = report.get("results")
     if report.get("status") != "PLAN_VERIFIED" or report.get("ok") is not True or not isinstance(rows, list) or not rows:
         raise ValueError("A completed verified execution report is required")
+    if not journal.has_verified_report(report):
+        raise ValueError("Completed execution report disagrees with its journal")
     expected_outputs = set()
     checked_files = {}
     seen = set()
@@ -100,8 +102,8 @@ def verified_plan(job, journal, report):
         stored = journal.lookup(key)
         if stored is None:
             # Pure inspections do not have mutation intents.
-            if result.get("durableArtifacts") or result.get("durableInputs"):
-                raise ValueError("Execution artifacts lack journal evidence")
+            if result.get("producedArtifacts"):
+                raise ValueError("Produced artifacts lack journal evidence")
             continue
         if stored[1] != "VERIFIED" or json.loads(stored[2]) != result:
             raise ValueError("Execution report disagrees with its journal")
@@ -126,7 +128,10 @@ def verified_plan(job, journal, report):
                         raise ValueError(f"Verified artifact changed since execution: {path}") from exc
             if checked_files[path] != declared:
                 raise ValueError(f"Verified artifact changed since execution: {path}")
-        expected_outputs.update(Path(row["path"]) for row in outputs if row["exists"])
+        for declared in result.get("producedArtifacts", []):
+            if not declared.get("exists") or declared not in outputs:
+                raise ValueError("Produced artifact is missing durable verification")
+            expected_outputs.add(Path(declared["path"]))
     return expected_outputs, checked_files
 
 
@@ -168,7 +173,9 @@ def verify_media(job, deliverable, output, timeout):
         raise ValueError("QC did not perform its mandatory file, container and decoding checks")
     failures = sorted(name for name, state in required.items() if state != "PASS")
     accepted = measured.returncode == 0 and summary.get("ok") is True and not failures
-    return {**before, "qcReport": qc_stamp, "state": "PASS" if accepted else "FAIL", "failedChecks": failures}
+    blocked = any(state in ("BLOCKED", "NOT_MEASURED", "NOT_APPLICABLE") for state in required.values())
+    state = "PASS" if accepted else "BLOCKED" if blocked else "FAIL"
+    return {**before, "qcReport": qc_stamp, "state": state, "failedChecks": failures}
 
 
 def gate(job, contract_path, timeout):
@@ -192,7 +199,7 @@ def gate(job, contract_path, timeout):
             result["executionReport"] = stamp(job, report)
             outputs, inputs = verified_plan(job, journal, read_object(report))
             if any(item["media"] not in outputs for item in deliverables):
-                raise ValueError("Every deliverable must be a durable verified output of an executed operation")
+                raise ValueError("Every deliverable must have been produced and independently verified by an executed operation")
             for index, item in enumerate(deliverables, 1):
                 measurement = verify_media(job, item, attempt / f"qc-{index:04d}.json", timeout)
                 result["deliverables"].append(measurement)
@@ -220,10 +227,13 @@ def gate(job, contract_path, timeout):
                                            ("creativeReviewRequired", "creative_review")]:
                 if contract[requirement]:
                     result["pending"].append({"criterion": criterion, "state": "NOT_MEASURED"})
-            passed = all(item["state"] == "PASS" for item in result["deliverables"])
-            result["technicalStatus"] = "PASS" if passed else "FAIL"
-            result["status"] = ("FAILED" if not passed else "BLOCKED" if result["pending"]
-                                else "TECHNICAL_DELIVERY_VERIFIED")
+            states = {item["state"] for item in result["deliverables"]}
+            result["technicalStatus"] = "FAIL" if "FAIL" in states else "BLOCKED" if "BLOCKED" in states else "PASS"
+            result["status"] = {"FAIL": "FAILED", "BLOCKED": "BLOCKED", "PASS": "TECHNICAL_DELIVERY_VERIFIED"}[
+                result["technicalStatus"]
+            ]
+            if result["technicalStatus"] == "PASS" and result["pending"]:
+                result["status"] = "BLOCKED"
             atomic_report(receipt, result)
             return result
     except (KeyError, OSError, RuntimeError, TypeError, ValueError, subprocess.TimeoutExpired) as error:

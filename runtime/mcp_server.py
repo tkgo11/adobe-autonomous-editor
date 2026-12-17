@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import hmac
 import json
 import os
 from pathlib import Path
+import sqlite3
 import stat
 from typing import Any, Literal
 from typing_extensions import TypedDict
@@ -16,6 +18,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from starlette.responses import PlainTextResponse
 
+from execution_journal import Journal
 from operation_contracts import validate_action
 from rpc_client import call
 
@@ -74,6 +77,14 @@ def _read_status(job: Path) -> JobStatus:
             for row in report["results"])
     ):
         status = "BLOCKED"
+    if status == "PLAN_VERIFIED":
+        try:
+            database = _job_file(job, "runtime/execution-journal.sqlite3")
+            with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
+                if not Journal(connection).has_verified_report(report):
+                    status = "BLOCKED"
+        except (OSError, ValueError, sqlite3.Error):
+            status = "BLOCKED"
     if status in ("EXECUTING", "VERIFYING"):
         status = f"LAST_RECORDED_{status}"
     return {"state": status, "operations": len(report["results"])}
