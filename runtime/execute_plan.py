@@ -191,7 +191,7 @@ class Executor:
             )
             step = {
                 "op": op, "ok": install.returncode == 0,
-                "returncode": install.returncode, "stdout": install.stdout[-4000:],
+                "returncode": install.returncode, "packageSha256": package_hash, "stdout": install.stdout[-4000:],
                 "stderr": install.stderr[-4000:],
             }
             step["verified"] = False
@@ -210,7 +210,7 @@ class Executor:
             if not isinstance(version, str) or not version:
                 raise ValueError("Trusted Premiere bridge manifest is missing its version")
             with tempfile.TemporaryDirectory(prefix="aae-premiere-bridge-") as stage:
-                _, ccx = package_premiere_bridge(template, Path(stage), self.secret)
+                _, ccx = package_premiere_bridge(template, Path(stage).resolve(strict=True), self.secret)
                 package_hash = sha256_file(ccx)
                 return self._activate_premiere(premiere, find_upia(), ccx, package_hash, version, timeout, start_new_broker)
         except (OSError, ValueError) as exc:
@@ -246,7 +246,8 @@ class Executor:
             try:
                 ping = asyncio.run(ws_call(self.control_uri, self.secret, "ping", {}, 4, open_timeout=2, close_timeout=1))
                 details = ping.get("result")
-                if ping.get("ok") is True and isinstance(details, dict) and details.get("pong") is True and details.get("bridgeVersion") == version:
+                if (ping.get("ok") is True and ping.get("bridgeProtocol") == 2 and isinstance(details, dict)
+                        and details.get("pong") is True and details.get("bridgeVersion") == version):
                     recovery.update({"ok": True, "probe": ping})
                     try:
                         self.persist_bridge_marker(package_hash, ccx)
@@ -458,6 +459,10 @@ class Executor:
             try:
                 files = evidence_paths(self.job, engine, action) if engine in EVIDENCE_ENGINES else []
                 before = {path: file_signature(path) for path in files}
+                inputs = evidence_inputs(action) if files else []
+                input_stamps = [artifact_stamp(path) for path in inputs]
+                if any(not stamp["exists"] for stamp in input_stamps):
+                    raise ValueError("Evidence input media or specification is missing")
             except (OSError, ValueError) as exc:
                 return {"ok": False, "outcome": "NOT_DISPATCHED", "error": str(exc), "attempts": attempts}
             try:
@@ -468,7 +473,7 @@ class Executor:
                 if result.get("ok") is True and engine in EVIDENCE_ENGINES:
                     if on_verify:
                         on_verify()
-                    result = verify_evidence(engine, result, before)
+                    result = verify_evidence(engine, self.job, result, before, input_stamps)
                 if result.get("ok") is True and action.get("assertions"):
                     assertions = assertion_results(result, action["assertions"])
                     result = {**result, "ok": all(row["ok"] for row in assertions), "assertions": assertions}
@@ -491,6 +496,7 @@ class Executor:
                 return {
                     "ok": True, "outcome": "VERIFIED", "selected": "primary", "result": evidence, "attempts": attempts,
                     "durableArtifacts": result.get("artifactDigests", []) + reviewed_artifacts(checks, verification),
+                    "durableInputs": result.get("inputDigests", []),
                     "durableChecks": [check for check in checks if check["engine"] != "artifact" and check.get("durable")],
                 }
             result = {"ok": False, "error": "verification failed", "primary": result, "verification": verification}
@@ -506,6 +512,7 @@ class Executor:
                     "ok": True, "outcome": "VERIFIED", "selected": f"fallback[{index}]",
                     "result": candidate["result"], "attempts": attempts, "fallbacks": fallbacks,
                     "durableArtifacts": candidate["durableArtifacts"], "durableChecks": candidate["durableChecks"],
+                    "durableInputs": candidate["durableInputs"],
                 }
             if candidate.get("outcome") == "UNKNOWN_OUTCOME":
                 return {
@@ -556,7 +563,14 @@ def file_signature(path):
     return signature(stat)
 
 
-def verify_evidence(engine, result, before):
+def evidence_inputs(action):
+    if action.get("engine") not in EVIDENCE_ENGINES:
+        return []
+    keys = ("media", "spec", "captions") if action["engine"] == "qc" else ("media",)
+    return [Path(action[key]).resolve() for key in keys if action.get(key)]
+
+
+def verify_evidence(engine, job, result, before, input_stamps):
     path = next(iter(before))
     for artifact, initial in before.items():
         if not artifact.is_file() or file_signature(artifact) == initial:
@@ -573,7 +587,18 @@ def verify_evidence(engine, result, before):
         ):
             continue
         raise ValueError(f"Evidence is empty: {artifact}")
-    return {**result, "evidence": str(path), "artifactDigests": [artifact_stamp(artifact) for artifact in before]}
+    if any(artifact_stamp(Path(stamp["path"])) != stamp for stamp in input_stamps):
+        raise ValueError("Evidence input changed during measurement")
+    outputs = list(before)
+    if engine == "review":
+        visuals = [frame["path"] for frame in document.get("frames", [])] + [document.get("contact_sheet"), document.get("waveform")]
+        for visual in filter(None, visuals):
+            member = job_path(job, visual)
+            if not member.is_file() or member.stat().st_size <= 0:
+                raise ValueError(f"Missing referenced review artifact: {member}")
+            outputs.append(member)
+    return {**result, "evidence": str(path), "artifactDigests": [artifact_stamp(artifact) for artifact in outputs],
+            "inputDigests": input_stamps}
 
 
 def hash_stream(handle):
@@ -602,13 +627,21 @@ def reviewed_artifacts(checks, evidence):
     return stamps
 
 
-def verify_resumed_outcome(executor, result):
+def verify_resumed_outcome(executor, action, result):
     try:
         if "durableArtifacts" not in result or "durableChecks" not in result:
             raise ValueError("Journal entry predates durable evidence")
         for stored in result["durableArtifacts"]:
             if artifact_stamp(job_path(executor.job, stored["path"])) != stored:
                 raise ValueError(f"Artifact changed since verification: {stored['path']}")
+        permitted_inputs = {path for candidate in _walk_actions([action]) for path in evidence_inputs(candidate)}
+        stored_inputs = result.get("durableInputs")
+        if stored_inputs is None and permitted_inputs:
+            raise ValueError("Journal entry predates input integrity checks")
+        for stored in stored_inputs or []:
+            path = Path(stored["path"])
+            if path not in permitted_inputs or artifact_stamp(path) != stored:
+                raise ValueError(f"Evidence input changed since verification: {path}")
         reread = executor.verify(result["durableChecks"])
         if any(row.get("ok") is not True for row in reread):
             raise ValueError("A required native postcondition no longer passes")
@@ -655,7 +688,7 @@ def run_plan(executor, plan, plan_path, output, policy):
             unresolved = journal.uncertain_operations() if sensitive else set()
             if resumed:
                 phase("VERIFYING", key)
-                result = verify_resumed_outcome(executor, json.loads(existing[2]))
+                result = verify_resumed_outcome(executor, action, json.loads(existing[2]))
             elif unresolved:
                 previous = json.loads(existing[2]) if existing and existing[2] else None
                 result = _unknown_outcome(previous)
@@ -667,6 +700,7 @@ def run_plan(executor, plan, plan_path, output, policy):
                             "ok": True, "outcome": "VERIFIED", "selected": "reconciled",
                             "before": previous["before"], "verification": after,
                             "durableArtifacts": reviewed_artifacts(checks, after),
+                            "durableInputs": [],
                             "durableChecks": [check for check in checks if check["engine"] != "artifact" and check.get("durable")],
                         }
                         journal.result(key, result["outcome"], result)
@@ -731,8 +765,17 @@ def main():
         ex = Executor(job, skill, ns.control_uri, allow_shell=ns.allow_shell)
         editor_policy = validate_editor_policy(plan, ex.editor_policy, allow_shell=ns.allow_shell)
         out = job_path(job, plan.get("report", "logs/execution-report.json"))
-        if out == plan_path.resolve() or out.is_relative_to(job / "runtime"):
-            raise ValueError("Execution report cannot overwrite a plan or a runtime file")
+        if not out.is_relative_to(job / "logs") or out == plan_path.resolve():
+            raise ValueError("Execution report must be a JSON file under job logs, separate from the plan")
+        if out.suffix.lower() != ".json":
+            raise ValueError("Execution report must have a .json suffix")
+        evidence_paths_in_plan = {
+            path for action in _walk_actions(plan["actions"])
+            for path in [*evidence_inputs(action), *(evidence_paths(job, action["engine"], action)
+                         if action["engine"] in EVIDENCE_ENGINES else [])]
+        }
+        if out in evidence_paths_in_plan:
+            raise ValueError("Execution report cannot overwrite action evidence or inputs")
         payload = run_plan(ex, plan, plan_path, out, editor_policy)
     except (OSError, ValueError, RuntimeError) as exc:
         raise SystemExit(f"Execution failed for job {job}: {exc}") from exc

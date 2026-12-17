@@ -217,9 +217,40 @@ class ExecutionSafetyTests(unittest.TestCase):
         (fixture / "runtime/analyze_media.py").write_text("raise SystemExit(0)", encoding="utf-8")
         old = self.job / "analysis/source.analysis.json"
         old.write_text('{"ok":true}', encoding="utf-8")
-        result = self.run_plan([{"engine": "analysis", "media": "source.mp4"}], fixture)
+        source = self.job / "source.mp4"
+        source.write_bytes(b"placeholder media for a fake evidence producer")
+        result = self.run_plan([{"engine": "analysis", "media": str(source)}], fixture)
         self.assertEqual(result.returncode, 2, result.stderr or result.stdout)
         self.assertIn("fresh", result.stdout)
+
+    def test_changed_source_is_detected_without_replaying_an_evidence_engine(self):
+        fixture = self.job / "fixture"
+        (fixture / "runtime").mkdir(parents=True)
+        (fixture / "runtime/analyze_media.py").write_text(
+            "import sys; from pathlib import Path; Path(sys.argv[3]).write_text('{\"ok\":true}')",
+            encoding="utf-8",
+        )
+        media = self.job / "source.mp4"
+        media.write_bytes(b"original")
+        actions = [{"engine": "analysis", "media": str(media)}]
+        initial = self.run_plan(actions, fixture)
+        self.assertEqual(initial.returncode, 0, initial.stderr or initial.stdout)
+        media.write_bytes(b"modified")
+        resumed = self.run_plan(actions, fixture)
+        self.assertEqual(resumed.returncode, 2, resumed.stderr or resumed.stdout)
+        report = json.loads(resumed.stdout)
+        self.assertEqual(report["results"][0]["result"]["outcome"], "STALE_EVIDENCE")
+
+    def test_report_cannot_replace_an_existing_native_project(self):
+        project = self.job / "analysis/sentinel.aep"
+        project.write_bytes(b"native project")
+        command = self.command([self.writer("edit", verify=self.verify_size(4))])
+        plan = json.loads(self.plan_path.read_text())
+        self.plan_path.write_text(json.dumps({**plan, "report": str(project)}))
+        result = subprocess.run(command, text=True, capture_output=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(project.read_bytes(), b"native project")
+        self.assertFalse(self.artifact.exists())
 
     def test_fallback_ignores_host_paths_and_bridge_package_from_job_configuration(self):
         executor = execute_plan.Executor(self.job, ROOT, "ws://127.0.0.1:8766")

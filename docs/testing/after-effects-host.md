@@ -38,3 +38,5 @@ python tests/host_ae.py --help
 - 임의 메뉴 실행은 로컬에서 검토한 계획과 CLI의 `--authorize-menu-command` 플래그에 한한다. 작업은 사전에 존재하지 않던 활성 항목 ID를 실행 후 확인한다. 관리 작업 경로는 계획 자체의 승인 필드만으로 메뉴 실행을 허용하지 않는다.
 
 [Adobe 스크립팅 개요](https://helpx.adobe.com/after-effects/using/scripts.html) · [ExtendScript 실행 경로](https://ae-scripting.docsforadobe.dev/introduction/overview/#running-scripts-from-the-command-line-a-batch-file-or-an-applescript-script) · [Project.dirty](https://ae-scripting.docsforadobe.dev/general/project/#projectdirty) · [Layer.id](https://ae-scripting.docsforadobe.dev/layer/layer/#layerid)
+
+독립 실행에서 열려 있던 프로젝트를 변경하려면 계획에 정확한 `expectedProjectPath` 또는 승인된 `jobRoot`를 지정한다. 같은 호출에서 새로 생성하거나 연 프로젝트도 변경할 수 있다. 이미 열려 있는 프로젝트에 대한 `openProject` 확인은 그 프로젝트의 변경 권한을 추가하지 않는다. 효과, 마스크 및 속성 이름이 중복되면 호스트에서 읽은 인덱스를 명시하고 가능한 경우 예상 이름도 함께 전달한다.

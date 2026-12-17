@@ -3,10 +3,16 @@
 from __future__ import annotations
 import argparse, asyncio, errno, json, uuid
 from pathlib import Path
-from websockets.asyncio.client import connect
+from websockets.asyncio.client import connect as WebSocketConnect
 from websockets.exceptions import WebSocketException
 
 from broker_util import local_control_uri
+
+
+class DirectConnect(WebSocketConnect):
+    def process_redirect(self, exc):
+        # A redirected socket is outside the configured broker handshake.
+        return exc
 
 async def call(uri: str, secret: str, op: str, args: dict, timeout: float, open_timeout=None, close_timeout=None):
     kwargs = {"max_size": 8 * 1024 * 1024, "proxy": None}
@@ -25,7 +31,7 @@ async def call(uri: str, secret: str, op: str, args: dict, timeout: float, open_
         }
     sent = False
     try:
-        async with connect(uri, **kwargs) as ws:
+        async with DirectConnect(uri, **kwargs) as ws:
             sent = True
             await ws.send(request)
             response = json.loads(await asyncio.wait_for(ws.recv(), timeout=timeout + 5))

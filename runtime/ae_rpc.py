@@ -7,7 +7,7 @@ UI fallback, then verify the rendered result.
 """
 from __future__ import annotations
 import argparse, json, math, platform, re, subprocess, time, uuid
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 JS_RUNTIME = r'''
 (function () {
@@ -16,7 +16,7 @@ JS_RUNTIME = r'''
   var EXECUTION_ID = "__EXECUTION_ID__";
   var result = {ok:true, executionId:EXECUTION_ID, actions:[], error:null};
   var ownedQueue = {};
-  var createdProject = null;
+  var invocationProject = null, invocationSavedPath = null;
 
   function esc(s){return String(s).replace(/\\/g,"\\\\").replace(/\"/g,'\\"').replace(/[\x00-\x1f]/g,function(c){var n=c.charCodeAt(0);return n===10?"\\n":n===13?"\\r":n===9?"\\t":"\\u"+("0000"+n.toString(16)).slice(-4);}).replace(/\u2028/g,"\\u2028").replace(/\u2029/g,"\\u2029");}
   function stringify(x){
@@ -59,23 +59,31 @@ JS_RUNTIME = r'''
       throw new Error("Project switch requires an empty, clean, untitled After Effects project");
     }
   }
-  function managedProject(){
-    if(!PAYLOAD.jobRoot)return true;
+  function authorizedProject(){
     var p=app.project;
     if(!p)return false;
-    if(!p.file)return p===createdProject;
-    var root=pathKey(new File(PAYLOAD.jobRoot).fsName).replace(/\/$/,"");
+    if(!p.file)return p===invocationProject;
     var file=p.file;
     if(file.alias){file=file.resolve();if(!file)return false;}
-    return pathKey(file.fsName).indexOf(root+"/")===0;
+    var active=pathKey(file.fsName);
+    if(PAYLOAD.jobRoot){
+      var root=pathKey(new File(PAYLOAD.jobRoot).fsName).replace(/\/$/,"");
+      return active.indexOf(root+"/")===0;
+    }
+    return (invocationSavedPath!==null&&active===invocationSavedPath)||
+      (PAYLOAD.expectedProjectPath&&active===pathKey(new File(PAYLOAD.expectedProjectPath).fsName));
+  }
+  function requireProjectScope(op){
+    if(op==="projectInfo"||op==="newProject"||op==="openProject")return;
+    if(!PAYLOAD.jobRoot&&(op==="inspectComp"||op==="inspectProperty"))return;
+    if(!authorizedProject())throw new Error("Active project is outside the authorized AE job or project identity");
   }
   function closeProject(){
-    if(!PAYLOAD.jobRoot&&!PAYLOAD.expectedProjectPath)throw new Error("Project close requires an explicit project identity or a managed job");
     var current=app.project;
     if(!current||!current.file||current.dirty!==false)throw new Error("Project close requires a saved, clean checkpoint");
     if(!current.close(CloseOptions.PROMPT_TO_SAVE_CHANGES))throw new Error("Project close was not confirmed");
     if(app.project&&(app.project.file||app.project.numItems!==0))throw new Error("Project close postcondition failed");
-    createdProject=null;ownedQueue={};
+    invocationProject=null;invocationSavedPath=null;ownedQueue={};
     return projectIdentity();
   }
   function projectItem(spec, onlyComp){
@@ -121,13 +129,46 @@ JS_RUNTIME = r'''
     if(!found)throw new Error("Layer not found");
     return found;
   }
-  function prop(root,path){var p=root;for(var i=0;i<path.length;i++){p=p.property(path[i]);if(!p)throw new Error("Property not found: "+path.slice(0,i+1).join(" / "));}return p;}
+  function propertyNamed(property,name){
+    if(typeof name!=="string")return false;
+    var key=name.toLowerCase();
+    return (typeof property.name==="string"&&property.name.toLowerCase()===key)||
+      (typeof property.matchName==="string"&&property.matchName.toLowerCase()===key);
+  }
+  function propertySelection(parent,selector,label,expectedName){
+    if(!parent||!parent.property)throw new Error(label+" has no matching property group");
+    var found=null;
+    if(typeof selector==="number"){
+      if(!isFinite(selector)||Math.floor(selector)!==selector||selector<1)throw new Error(label+" index out of range");
+      found=parent.property(selector);
+      if(found&&expectedName!==undefined&&!propertyNamed(found,expectedName)){
+        throw new Error(label+" index no longer matches the expected name");
+      }
+    }else if(typeof selector==="string"&&selector){
+      for(var i=1;i<=parent.numProperties;i++){
+        var child=parent.property(i);
+        if(!child||(!propertyNamed(child,selector)))continue;
+        if(found)throw new Error("Ambiguous "+label+": "+selector);
+        found=child;
+      }
+      // AE exposes native named groups such as Layer Transform outside the index enumeration.
+      if(!found)found=parent.property(selector);
+    }
+    if(!found)throw new Error(label+" not found: "+selector);
+    return found;
+  }
+  function prop(root,path){
+    var p=root;
+    for(var i=0;i<path.length;i++)p=propertySelection(p,path[i],"property "+path.slice(0,i+1).join(" / "));
+    return p;
+  }
   function arr(v){return v instanceof Array?v:[v];}
   function shapeFrom(a){
     var sh=new Shape(); sh.vertices=a.vertices||[]; sh.inTangents=a.inTangents||[]; sh.outTangents=a.outTangents||[]; sh.closed=a.closed!==false; return sh;
   }
   function targetMask(l,a){
-    var masks=l.property("ADBE Mask Parade"); var m=a.maskIndex?masks.property(Number(a.maskIndex)):masks.property(a.maskName); if(!m)throw new Error("Mask not found"); return m;
+    var masks=l.property("ADBE Mask Parade");
+    return propertySelection(masks,a.maskIndex===undefined?a.maskName:Number(a.maskIndex),"mask",a.maskName);
   }
   function interpolation(name){
     var n=String(name===undefined?"LINEAR":name).toUpperCase();
@@ -324,6 +365,7 @@ JS_RUNTIME = r'''
     if(file)app.project.save(target);else app.project.save();
     var verified=checkActiveProject(target.fsName);
     if(!target.exists||target.length<=0||verified.dirty===true)throw new Error("Project save did not produce a usable checkpoint");
+    invocationProject=app.project;invocationSavedPath=pathKey(verified.path);
     return verified;
   }
   function executeVerifiedMenu(a){
@@ -339,7 +381,6 @@ JS_RUNTIME = r'''
   }
   function doAction(a){
     var c,l,p,e,rq,om,indices,details={op:a.op,ok:true};
-    if(a.op!=="projectInfo"&&a.op!=="newProject"&&a.op!=="openProject"&&!managedProject())throw new Error("Active project is outside the managed job");
     switch(a.op){
       case "projectInfo": details.project=projectIdentity();details.hostVersion=app.version;details.hostBuild=app.buildName;break;
       case "inspectComp": details.composition=inspectComp(comp(a.comp));break;
@@ -347,15 +388,16 @@ JS_RUNTIME = r'''
       case "newProject":
         requireReplaceableProject();
         if(!app.newProject()||!app.project||app.project.file||app.project.numItems!==0)throw new Error("New project was not created");
-        createdProject=app.project;ownedQueue={};details.project=projectIdentity();break;
+        invocationProject=app.project;invocationSavedPath=null;ownedQueue={};details.project=projectIdentity();break;
       case "openProject":
         var source=new File(a.path), current=projectIdentity();
         if(!current||!current.path||pathKey(current.path)!==pathKey(source.fsName)){
           requireReplaceableProject();
           if(!source.exists||!app.open(source))throw new Error("Project could not be opened: "+a.path);
-          ownedQueue={};
-        }
-        details.project=checkActiveProject(source.fsName);break;
+          details.project=checkActiveProject(source.fsName);
+          invocationProject=app.project;invocationSavedPath=pathKey(details.project.path);ownedQueue={};
+        }else details.project=current;
+        break;
       case "closeProject": details.project=closeProject();break;
       case "save": details.project=saveProject(null);break;
       case "saveAs": details.project=saveProject(new File(a.path));break;
@@ -403,7 +445,10 @@ JS_RUNTIME = r'''
       case "setCompProperties": c=comp(a.comp);if(a.duration!==undefined)c.duration=Number(a.duration);if(a.frameRate!==undefined)c.frameRate=Number(a.frameRate);if(a.displayStartTime!==undefined)c.displayStartTime=Number(a.displayStartTime);if(a.motionBlur!==undefined)c.motionBlur=!!a.motionBlur;break;
       case "addMarker": c=comp(a.comp);l=layer(c,a);p=l.property("ADBE Marker");var mv=new MarkerValue(a.comment||"");if(a.chapter)mv.chapter=a.chapter;if(a.url)mv.url=a.url;p.setValueAtTime(Number(a.time),mv);break;
       case "addEffect": c=comp(a.comp);l=layer(c,a);e=l.property("ADBE Effect Parade").addProperty(a.matchName);if(a.name)e.name=a.name;break;
-      case "setEffectProperty": c=comp(a.comp);l=layer(c,a);var fx=l.property("ADBE Effect Parade");e=a.effectIndex?fx.property(Number(a.effectIndex)):fx.property(a.effectName);if(!e)throw new Error("Effect not found");p=e.property(a.property);if(!p)throw new Error("Effect property not found: "+a.property);writeValue(p,a.value,a.time);break;
+      case "setEffectProperty":
+        c=comp(a.comp);l=layer(c,a);var fx=l.property("ADBE Effect Parade");
+        e=propertySelection(fx,a.effectIndex===undefined?a.effectName:Number(a.effectIndex),"effect",a.effectName);
+        p=propertySelection(e,a.property,"effect property");writeValue(p,a.value,a.time);break;
       case "precompose": c=comp(a.comp);indices=arr(a.layerIndices);c.layers.precompose(indices,a.name,a.moveAllAttributes!==false);break;
       case "duplicateLayer": c=comp(a.comp);l=layer(c,a);l.duplicate();break;
       case "removeLayer": c=comp(a.comp);l=layer(c,a);l.remove();break;
@@ -442,7 +487,9 @@ JS_RUNTIME = r'''
   try{
     if(PAYLOAD.expectedProjectPath)checkActiveProject(PAYLOAD.expectedProjectPath);
     for(var i=0;i<PAYLOAD.actions.length;i++){
-      currentAction=PAYLOAD.actions[i];
+      var nextAction=PAYLOAD.actions[i];
+      requireProjectScope(nextAction.op);
+      currentAction=nextAction;
       var standalone=/^(newProject|openProject|closeProject|save|saveAs|renderQueueRender|projectInfo|inspectComp|inspectProperty)$/.test(currentAction.op);
       if(standalone&&openedUndo){openedUndo=false;app.endUndoGroup();}
       if(!standalone&&!openedUndo){app.beginUndoGroup(PAYLOAD.undoGroup||"Autonomous Editor");openedUndo=true;}
@@ -506,6 +553,10 @@ def _prepare_plan(plan: dict, *, allow_menu_commands: bool = False) -> dict:
                 raise ValueError(f"{op} requires finite numeric time")
         if op in {"openProject", "saveAs", "importFile"} and (not isinstance(action.get("path"), str) or not action["path"].strip()):
             raise ValueError(f"{op} requires a nonempty file path")
+    if "expectedProjectPath" in plan and (
+        not isinstance(plan["expectedProjectPath"], str) or not plan["expectedProjectPath"].strip()
+    ):
+        raise ValueError("expectedProjectPath must be a nonempty project path")
     if "jobRoot" not in plan:
         return plan
     root_value = plan["jobRoot"]
@@ -546,7 +597,7 @@ def dispatch_command(afterfx: str, jsx_path: Path, *, system: str) -> list[str]:
     if system == "Windows":
         return [afterfx, "-r", str(jsx_path.resolve())]
     if system == "Darwin":
-        bundle = next((path for path in Path(afterfx).parents if path.suffix == ".app"), None)
+        bundle = next((path for path in PurePosixPath(afterfx).parents if path.suffix == ".app"), None)
         if bundle is None or not bundle.is_absolute() or any(char in str(bundle) for char in "\n\r\0"):
             raise ValueError("macOS dispatch requires an absolute After Effects app bundle path")
         app_path = js_string(str(bundle))
@@ -562,7 +613,7 @@ def dispatch_command(afterfx: str, jsx_path: Path, *, system: str) -> list[str]:
     raise ValueError(f"After Effects JSX dispatch is unavailable on {system}")
 
 
-def dispatch(afterfx: str, jsx_path: Path, result_path: Path, timeout: float) -> dict:
+def dispatch(afterfx: str, jsx_path: Path, result_path: Path, timeout: float, *, allow_menu_commands=False) -> dict:
     def failure(code: str, message: str, outcome: str = "FAILED") -> dict:
         return {"ok": False, "code": code, "error": message, "outcome": outcome, "resultFile": str(result_path)}
 
@@ -576,7 +627,7 @@ def dispatch(afterfx: str, jsx_path: Path, result_path: Path, timeout: float) ->
         if not match:
             raise ValueError("JSX was not generated by the AE action compiler")
         plan, declared_result, execution_id = json.loads(match[1]), json.loads(match[2]), match[3]
-        if declared_result != str(result_path) or _compiled_script(_prepare_plan(plan, allow_menu_commands=True), result_path, execution_id) != jsx:
+        if declared_result != str(result_path) or _compiled_script(_prepare_plan(plan, allow_menu_commands=allow_menu_commands), result_path, execution_id) != jsx:
             raise ValueError("JSX does not match its generated action plan and result path")
         command = dispatch_command(afterfx, jsx_path, system=platform.system())
     except (OSError, ValueError) as exc:
@@ -635,7 +686,7 @@ def main():
         print(json.dumps({"ok": True, "jsx": str(jsx), "result": str(result)}, indent=2)); return
     if not ns.afterfx:
         raise SystemExit("--afterfx is required unless --compile-only is used")
-    output = dispatch(ns.afterfx, jsx, result, ns.timeout)
+    output = dispatch(ns.afterfx, jsx, result, ns.timeout, allow_menu_commands=ns.authorize_menu_command)
     print(json.dumps(output, indent=2, ensure_ascii=False))
     raise SystemExit(0 if output.get("ok") else 2)
 

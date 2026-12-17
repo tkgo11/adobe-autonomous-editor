@@ -190,7 +190,7 @@ def main():
 
     class ReplacingTransfer:
         def __init__(self, options):
-            check(options.get("overwrites") is True, "invalid cached files would not be replaced")
+            check(options.get("overwrites") is False, "fresh download should preserve unrelated files")
             self.path = Path(options["outtmpl"].replace("%(extractor_key)s", "Example").replace("%(id)s", "42").replace("%(ext)s", "mp4"))
         def __enter__(self):
             return self
@@ -209,7 +209,8 @@ def main():
         stale.parent.mkdir(parents=True)
         stale.write_bytes(b"corrupt")
         result = asset_download.download("https://example.com/clip", Path(media_dir))
-        check(Path(result["paths"][0]).read_bytes() == b"valid-media", "invalid cache path was not replaced")
+        check(Path(result["paths"][0]).read_bytes() == b"valid-media", "fresh download did not produce the media")
+        check(stale.read_bytes() == b"corrupt", "fresh download modified an existing file")
 
     # Paid search results must remain candidates unless the account has a
     # redownloadable, non-comp license for that exact asset.
@@ -337,7 +338,7 @@ def main():
     requirements = (ROOT / "runtime/requirements.txt").read_text(encoding="utf-8")
     check("static-ffmpeg" not in requirements, "unverified macOS ffmpeg dependency must not be installed")
     unix_provisioner = (ROOT / "scripts/provision_python.sh").read_text(encoding="utf-8")
-    check(".stage.XXXXXX" in unix_provisioner and 'rm -rf -- "$EXTRACTED"' in unix_provisioner and 'mv "$STAGED" "$EXTRACTED"' in unix_provisioner, "Unix uv extraction is not transactionally recoverable")
+    check("aae-uv-bootstrap.XXXXXX" in unix_provisioner and 'trap cleanup_stage EXIT' in unix_provisioner and 'tar -xOzf "$ARCHIVE" "$MEMBER"' in unix_provisioner, "Unix uv extraction does not use a fresh, cleaned staging directory and a single verified member")
     check('test_pip_venv "$CACHED_PYTHON"' in unix_provisioner and 'python install --reinstall 3.12' in unix_provisioner, "Unix cached Python reuse does not repair incomplete interpreters")
     check(toolchain._btbn_asset() is None or toolchain._btbn_asset().startswith("ffmpeg-master-latest-"), "managed ffmpeg asset selection failed")
     check(toolchain._btbn_asset(system="Linux", machine="x86_64", libc="musl") is None, "musl Linux must not select a glibc BtbN build")
@@ -506,31 +507,34 @@ def main():
         td = Path(td_raw)
         secret = "selftest-secret"
 
-        # A version-compatible Python that cannot create a pip-enabled venv
-        # must be skipped in favor of the managed interpreter.
-        fake_bin = td / "fake-python-bin"
-        fake_bin.mkdir()
-        fake_python = fake_bin / "python3"
-        fake_python.write_text("#!/bin/sh\ncase \"$1\" in -c) printf '%s\\n' \"$0\"; exit 0;; esac\nexit 1\n")
-        fake_python.chmod(0o755)
-        (fake_bin / "python").symlink_to(fake_python)
-        python_job = td / "python-job"
-        managed_python = python_job / "runtime/python-base/current/bin/python3"
-        managed_python.parent.mkdir(parents=True)
-        managed_python.write_text(
-            "#!/bin/sh\ncase \"$1\" in\n"
-            "-c) exit 0;;\n"
-            "-m) if [ \"$2\" = venv ]; then mkdir -p \"$3/bin\"; cp \"$0\" \"$3/bin/python\"; exit 0; fi; "
-            "if [ \"$2\" = pip ]; then exit 0; fi;;\n"
-            "esac\nexit 1\n"
-        )
-        managed_python.chmod(0o755)
-        python_probe = subprocess.run(
-            ["bash", str(ROOT / "scripts/provision_python.sh"), str(python_job)],
-            env={**os.environ, "PATH": os.pathsep.join([str(fake_bin), os.environ.get("PATH", "")])},
-            text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
-        check(python_probe.returncode == 0 and python_probe.stdout.strip() == str(managed_python), "Python without working venv support was accepted")
+        if os.name == "posix":
+            # A version-compatible Python that cannot create a pip-enabled venv
+            # must be skipped in favor of the managed interpreter.
+            fake_bin = td / "fake-python-bin"
+            fake_bin.mkdir()
+            fake_python = fake_bin / "python3"
+            fake_python.write_text("#!/bin/sh\ncase \"$1\" in -c) printf '%s\\n' \"$0\"; exit 0;; esac\nexit 1\n")
+            fake_python.chmod(0o755)
+            (fake_bin / "python").symlink_to(fake_python)
+            python_job = td / "python-job"
+            managed_python = python_job / "runtime/python-base/current/bin/python3"
+            managed_python.parent.mkdir(parents=True)
+            managed_python.write_text(
+                "#!/bin/sh\ncase \"$1\" in\n"
+                "-c) exit 0;;\n"
+                "-m) if [ \"$2\" = venv ]; then mkdir -p \"$3/bin\"; cp \"$0\" \"$3/bin/python\"; exit 0; fi; "
+                "if [ \"$2\" = pip ]; then exit 0; fi;;\n"
+                "esac\nexit 1\n"
+            )
+            managed_python.chmod(0o755)
+            python_probe = subprocess.run(
+                ["bash", str(ROOT / "scripts/provision_python.sh"), str(python_job)],
+                env={**os.environ, "PATH": os.pathsep.join([str(fake_bin), os.environ.get("PATH", "")])},
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            check(python_probe.returncode == 0 and python_probe.stdout.strip() == str(managed_python), "Python without working venv support was accepted")
+        else:
+            skip("Unix Python fallback shell fixture", "requires POSIX shell interpreter paths")
 
         # An interrupted venv may have a Python executable but no pip. A
         # retry must rebuild it before treating the job as initialized.

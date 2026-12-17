@@ -74,6 +74,8 @@ def _read_status(job: Path) -> JobStatus:
             for row in report["results"])
     ):
         status = "BLOCKED"
+    if status in ("EXECUTING", "VERIFYING"):
+        status = f"LAST_RECORDED_{status}"
     return {"state": status, "operations": len(report["results"])}
 
 

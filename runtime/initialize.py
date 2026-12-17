@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 
 from bridge_secret import prepare_secret, save_secret
 from broker_util import read_json, start_broker, broker_start_allowed, premiere_launch_allowed
+from job_files import write_text_atomically
 from asset_download import DownloadError, download, is_url, public_url, rights_record, safe_error_message, write_rights_report
 from source_inventory import fingerprint
 from crafting_apps import APPS as CRAFTING_APPS
@@ -124,15 +125,6 @@ def is_stock_rights_record(record: dict) -> bool:
                     "commons.wikimedia.org", "shutterstock.com", "www.shutterstock.com"}
 
 
-def remove_invalid_cached_files(entry: dict, job: Path) -> None:
-    root = (job / "source/downloads").resolve()
-    for raw_path in entry.get("paths", []) if isinstance(entry, dict) else []:
-        path = Path(raw_path)
-        try:
-            if path.resolve().is_relative_to(root) and path.is_file():
-                path.unlink()
-        except (OSError, ValueError):
-            continue
 def should_prepare_adobe(editor_priority: str, auto: bool) -> bool:
     return bool(auto and editor_priority == "adobe-only")
 
@@ -302,7 +294,7 @@ def main():
     job = Path(ns.job_root).resolve()
     skill = Path(ns.skill_root).resolve()
     ensure_dirs(job)
-    (job / "plans/user_brief.txt").write_text(ns.brief, encoding="utf-8")
+    write_text_atomically((job / "plans/user_brief.txt"), ns.brief)
 
     # One machine-local secret permits the installed bridge to be reused across jobs.
     global_dir = machine_state_dir(ns.state_dir, job)
@@ -343,15 +335,13 @@ def main():
                     resolved_sources.extend(cached["paths"])
                     rights_records.append({"paths": cached["paths"], "rights": cached["rights"]})
                     continue
-                if cached:
-                    remove_invalid_cached_files(cached, job)
                     download_cache.pop(key, None)
                 result = download(source, job)
                 resolved_sources.extend(result["paths"])
                 rights_records.append({"paths": result["paths"], "rights": result["rights"]})
                 download_cache[key] = {"paths": result["paths"], "rights": result["rights"],
                                        "fingerprints": {p: fingerprint(Path(p)) for p in result["paths"]}}
-                cache_path.write_text(json.dumps(download_cache, indent=2, ensure_ascii=False), encoding="utf-8")
+                write_text_atomically(cache_path, json.dumps(download_cache, indent=2, ensure_ascii=False))
             except Exception as exc:
                 error = safe_error_message(exc)
                 download_errors.append(f"{public_source}: {error}")
@@ -380,7 +370,7 @@ def main():
         p = subprocess.run(inv_cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=inventory_env)
         inventory_run = {"returncode": p.returncode, "stdout": p.stdout[-8000:], "stderr": p.stderr[-8000:]}
     else:
-        inventory_path.write_text(json.dumps({"sources": []}, indent=2), encoding="utf-8")
+        write_text_atomically(inventory_path, json.dumps({"sources": []}, indent=2))
     if download_errors:
         inventory_run["download_errors"] = download_errors
 
@@ -431,7 +421,7 @@ def main():
         }
     except Exception:
         pass
-    (job / "analysis/environment.json").write_text(json.dumps(env, indent=2, ensure_ascii=False), encoding="utf-8")
+    write_text_atomically((job / "analysis/environment.json"), json.dumps(env, indent=2, ensure_ascii=False))
 
     _, ccx = package_bridge(skill / "templates/premiere-uxp", job / "runtime", secret)
     package_hash = sha256(ccx)
@@ -447,14 +437,13 @@ def main():
     }
     marker_matches = old_marker.get("package_sha256") == package_hash and old_marker.get("ok") is True
     if ns.install_bridge and marker_matches and not ns.force_install_bridge:
-        install.update({"ok": True, "reused_marker": True, "note": "same bridge package was previously installed successfully"})
+        install.update({"reused_marker": True, "note": "same bridge package was previously verified"})
     elif ns.install_bridge and tools["upia"]:
         install["attempted"] = True
         try:
             r = subprocess.run(upia_install_command(tools["upia"], ccx), text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
-            install.update({"ok": r.returncode == 0, "returncode": r.returncode, "stdout": r.stdout[-8000:], "stderr": r.stderr[-8000:]})
-            if install["ok"]:
-                marker.write_text(json.dumps({"ok": True, "package_sha256": package_hash, "installed_at": time.time(), "ccx": str(ccx)}, indent=2), encoding="utf-8")
+            install.update({"installer_accepted": r.returncode == 0, "returncode": r.returncode,
+                            "stdout": r.stdout[-8000:], "stderr": r.stderr[-8000:]})
         except Exception as exc:
             install["error"] = str(exc)
     elif ns.install_bridge:
@@ -501,6 +490,20 @@ def main():
             broker["premiere_launch_error"] = str(exc)
 
     if broker.get("premiere_connected"):
+        version = read_json(skill / "templates/premiere-uxp/manifest.json").get("version")
+        details = (broker["rpc_probe"].get("result") or {})
+        if (broker["rpc_probe"].get("bridgeProtocol") == 2 and details.get("pong") is True
+                and isinstance(version, str) and details.get("bridgeVersion") == version):
+            install["ok"] = True
+            if not marker_matches:
+                write_text_atomically(marker, json.dumps({
+                    "ok": True, "package_sha256": package_hash, "installed_at": time.time(), "ccx": str(ccx),
+                }, indent=2))
+        else:
+            broker["premiere_connected"] = False
+            broker["incompatible_bridge"] = True
+
+    if broker.get("premiere_connected"):
         broker["host_info"] = asyncio.run(controller_call(secret, "hostInfo", 5, ns.control_uri))
         broker["api_capabilities"] = asyncio.run(controller_call(secret, "capabilities", 5, ns.control_uri))
 
@@ -516,7 +519,7 @@ def main():
         res = job / f"temp/ae-selftest-result-{uuid.uuid4().hex}.json"
         # An empty action list still exercises AfterFX -r and the result-file
         # round trip without opening, closing, saving, or mutating a project.
-        plan.write_text(json.dumps(safe_ae_probe_plan()), encoding="utf-8")
+        write_text_atomically(plan, json.dumps(safe_ae_probe_plan()))
         try:
             r = subprocess.run(
                 [sys.executable, str(skill / "runtime/ae_rpc.py"), str(plan), "--afterfx", tools["afterfx"], "--result", str(res), "--timeout", "30"],
@@ -553,7 +556,7 @@ def main():
         "media": {"ffmpeg": bool(tools["ffmpeg"]), "ffprobe": bool(tools["ffprobe"]), "bootstrap": media_tools},
         "desktop": desktop,
     }
-    (job / "plans/capability_matrix.json").write_text(json.dumps(capabilities, indent=2, ensure_ascii=False), encoding="utf-8")
+    write_text_atomically((job / "plans/capability_matrix.json"), json.dumps(capabilities, indent=2, ensure_ascii=False))
 
     inventory = read_source_inventory(inventory_path)
     existing_sources = [s for s in inventory.get("sources", []) if s.get("exists")]
@@ -641,11 +644,11 @@ def main():
         "bridge_secret_file": str(secret_file),
         "notes": notes,
     }
-    (job / "plans/init_state.json").write_text(json.dumps(init, indent=2, ensure_ascii=False), encoding="utf-8")
+    write_text_atomically((job / "plans/init_state.json"), json.dumps(init, indent=2, ensure_ascii=False))
     with (job / "logs/initialize.log").open("a", encoding="utf-8") as logf:
         logf.write(json.dumps(init, ensure_ascii=False) + "\n")
     history = job / "recovery/init-history" / f"init-{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}.json"
-    history.write_text(json.dumps({"init": init, "capabilities": capabilities}, indent=2, ensure_ascii=False), encoding="utf-8")
+    write_text_atomically(history, json.dumps({"init": init, "capabilities": capabilities}, indent=2, ensure_ascii=False))
     print(json.dumps(init, indent=2, ensure_ascii=False))
     raise SystemExit(0 if status != "BLOCKED" else 2)
 

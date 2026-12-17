@@ -28,6 +28,8 @@ from typing import Any
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
 
+from operation_contracts import PREMIERE_READS
+
 LOG = logging.getLogger(__name__)
 PROTOCOL_VERSION = 2
 MAX_TIMEOUT = 24 * 60 * 60
@@ -178,6 +180,9 @@ class Broker:
                 return self._error("Premiere bridge is not connected")
             if remaining <= 0:
                 return self._error("Premiere was busy before dispatch")
+            if self.bridge_protocol != PROTOCOL_VERSION and request["op"] not in PREMIERE_READS:
+                return self._error("Premiere mutations require a version 2 bridge") | {"errorCode": "BRIDGE_UPGRADE_REQUIRED"}
+            protocol = self.bridge_protocol
             request_id = uuid.uuid4().hex
             payload = {"id": request_id, "op": request["op"], "args": request.get("args", {})}
             if self.bridge_protocol == PROTOCOL_VERSION:
@@ -195,7 +200,7 @@ class Broker:
                     raise ConnectionError("Premiere disconnected")
                 self.state.forwarded_requests += 1
                 return {key: response[key] for key in ("ok", "result", "error", "stack") if key in response} | {
-                    "outcome": "RESPONSE_RECEIVED"
+                    "outcome": "RESPONSE_RECEIVED", "bridgeProtocol": protocol,
                 }
             except (ConnectionClosed, ConnectionError, asyncio.TimeoutError) as exc:
                 self.state.failed_requests += 1

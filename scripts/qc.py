@@ -99,14 +99,20 @@ def positive_ratio(value):
 def display_ratio(stream):
     if not stream:
         return None
-    native = positive_ratio(stream.get("display_aspect_ratio"))
-    if native is not None:
-        return native
-    pixels = positive_ratio(stream.get("sample_aspect_ratio"))
-    width, height = (stream.get(key) for key in ("width", "height"))
-    if pixels and type(width) is int and type(height) is int and min(width, height) > 0:
-        return Fraction(width, height) * pixels
-    return None
+    ratio = positive_ratio(stream.get("display_aspect_ratio"))
+    if ratio is None:
+        pixels = positive_ratio(stream.get("sample_aspect_ratio"))
+        width, height = (stream.get(key) for key in ("width", "height"))
+        if pixels and type(width) is int and type(height) is int and min(width, height) > 0:
+            ratio = Fraction(width, height) * pixels
+    if ratio is None:
+        return None
+    matrices = [row for row in stream.get("side_data_list", []) if row.get("side_data_type") == "Display Matrix"]
+    rotation_value = matrices[0].get("rotation") if matrices else stream.get("tags", {}).get("rotate", 0)
+    rotation = finite_float(rotation_value)
+    if rotation is None or rotation % 90:
+        return None
+    return 1 / ratio if rotation % 180 == 90 else ratio
 
 
 def filter_scan(ffmpeg, media, stream, *, vf=None, af=None):

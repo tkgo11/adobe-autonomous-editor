@@ -15,12 +15,14 @@ def package(template: Path, out_dir: Path, secret: str):
     if out_dir != out_dir.resolve(strict=True):
         raise ValueError("Bridge package output directory cannot traverse links")
     work = out_dir / "premiere-uxp"
-    if work.exists() or work.is_symlink():
+    try:
+        work.mkdir(mode=0o700)
+    except FileExistsError:
         info = work.lstat()
         if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             raise ValueError("Bridge staging directory cannot be redirected")
-        shutil.rmtree(work)
-    work.mkdir(mode=0o700)
+        # Do not delete an existing tree supplied by the operator.
+        work = Path(tempfile.mkdtemp(dir=out_dir, prefix="premiere-uxp-"))
     shutil.copytree(template, work, dirs_exist_ok=True)
     if os.name != "nt":
         work.chmod(0o700)

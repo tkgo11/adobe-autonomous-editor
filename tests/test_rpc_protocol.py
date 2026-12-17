@@ -54,19 +54,30 @@ class CorrelationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_delayed_and_duplicate_replies_cannot_satisfy_new_clients(self):
         ws = await self.bridge()
-        first = self.controller("first", timeout=1)
+        first = self.controller("ping", timeout=1)
         stale = await self.request(ws)
         self.assertEqual((await first)["outcome"], "UNKNOWN_OUTCOME")
-        second = self.controller("second")
+        second = self.controller("hostInfo")
         request = await self.request(ws)
         await self.respond(ws, stale, "stale")
         await self.respond(ws, request, "second")
         self.assertEqual((await second)["result"], "second")
-        third = self.controller("third")
+        third = self.controller("capabilities")
         third_request = await self.request(ws)
         await self.respond(ws, request, "duplicate")
         await self.respond(ws, third_request, "third")
         self.assertEqual((await third)["result"], "third")
+
+    async def test_legacy_bridge_keeps_inspection_but_refuses_mutations(self):
+        ws = await self.bridge()
+        denied = await call(self.control_uri, "test-secret", "createProject", {}, 1)
+        self.assertEqual(denied["outcome"], "NOT_DISPATCHED")
+        self.assertEqual(denied["errorCode"], "BRIDGE_UPGRADE_REQUIRED")
+        probe = self.controller("ping")
+        request = await self.request(ws)
+        self.assertEqual(request["op"], "ping")
+        await self.respond(ws, request, {"pong": True})
+        self.assertEqual((await probe)["bridgeProtocol"], 1)
 
     async def test_versioned_bridge_ignores_wrong_generation_and_session(self):
         ws = await self.bridge([2])
@@ -104,7 +115,7 @@ class CorrelationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["outcome"], "UNKNOWN_OUTCOME")
 
     async def test_non_loopback_destination_is_rejected_before_connecting(self):
-        with patch("rpc_client.connect") as connect_attempt:
+        with patch("rpc_client.DirectConnect") as connect_attempt:
             result = await call("wss://example.com:443", "test-secret", "ping", {}, 1)
         connect_attempt.assert_not_called()
         self.assertEqual(result["outcome"], "NOT_DISPATCHED")

@@ -83,7 +83,7 @@ function clipAt(id, seconds, fields = {}) {
 
 function timelineWith(items) {
   const track = { id: 7, getTrackItems: () => items };
-  return sequenceWith({ getVideoTrack: async () => track, getVideoTrackCount: async () => 1 });
+  return sequenceWith({ getVideoTrack: async () => track, getVideoTrackCount: async () => 1, getAudioTrackCount: async () => 0 });
 }
 
 function clipArguments(expectedStart = 0) {
@@ -377,13 +377,13 @@ test("a false host return for an otherwise unobservable refresh is rejected", as
   assert.equal(result.ok, false);
 });
 
-test("closeProject checks the expected path, saves with dirty prompts enabled and verifies closure", async () => {
+test("closeProject checks the expected path, preserves dirty prompts and verifies closure without silently saving", async () => {
   let closed = false;
   let saved = false;
   const project = projectWith({
     save: async () => { saved = true; return true; },
     close: async options => {
-      assert.ok(saved);
+      assert.equal(saved, false);
       assert.equal(options.promptIfDirty, true);
       assert.equal(options.showCancelButton, true);
       closed = true;
@@ -548,4 +548,33 @@ test("an expired broker request cannot execute a native mutation after entering 
   assert.match(replies[0].error, /deadline expired/);
   assert.equal(replies[1].id, "probe");
   assert.equal(replies[1].result.pong, true);
+});
+
+test("moving an identified clip into an occupied interval is rejected before the transaction", async () => {
+  let mutated = false;
+  const target = clipAt("target", 0, { createMoveAction: () => () => { mutated = true; } });
+  const other = clipAt("other", 4);
+  const result = await loadBridge({}, timelineWith([target, other]))("editTrackItem", { ...clipArguments(), moveBySeconds: 3 });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /overlap/);
+  assert.equal(mutated, false);
+});
+
+test("setting a source range requires native in and out readback", async () => {
+  const clip = {
+    ...mediaItem("range"),
+    createSetInOutPointsAction: () => () => {},
+    getInPoint: async () => time(0),
+    getOutPoint: async () => time(4)
+  };
+  const run = loadBridge({ Constants: { MediaType: { ANY: 0 } } }, projectItems([clip]));
+  const failed = await run("setProjectItemInOut", { projectGuid, projectItemId: "range", inSeconds: 1, outSeconds: 3 });
+  assert.equal(failed.ok, false);
+  clip.createSetInOutPointsAction = (start, end) => () => {
+    clip.getInPoint = async () => start;
+    clip.getOutPoint = async () => end;
+  };
+  const passed = await run("setProjectItemInOut", { projectGuid, projectItemId: "range", inSeconds: 1, outSeconds: 3 });
+  assert.equal(passed.ok, true);
+  assert.equal(passed.result.outPoint.seconds, 3);
 });

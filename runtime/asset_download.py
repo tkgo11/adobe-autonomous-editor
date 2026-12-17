@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import json
 import re
+import stat
+import tempfile
 import shutil
 import time
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from job_files import write_text_atomically
 
 MAX_BYTES = 2 * 1024 * 1024 * 1024
 MAX_SECONDS = 2 * 60 * 60
@@ -79,19 +83,32 @@ def rights_record(url: str, info: dict | None = None, error: str | None = None) 
 def download(url: str, job: Path) -> dict:
     """Download one video/audio asset; return paths and a rights record."""
     if not is_url(url):
-        raise ValueError(f"Not an HTTP(S) URL: {url}")
+        raise ValueError("Expected an HTTP(S) source URL")
     try:
         import yt_dlp
     except ImportError as exc:
         raise RuntimeError("URL sources require yt-dlp; install the runtime requirements") from exc
 
-    destination = job / "source" / "downloads"
-    destination.mkdir(parents=True, exist_ok=True)
+    job = job.resolve(strict=True)
+    destination = job
+    for name in ("source", "downloads"):
+        destination /= name
+        destination.mkdir(exist_ok=True, mode=0o700)
+        info = destination.lstat()
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError("Download destination cannot traverse a redirected directory")
+    # A fresh private directory keeps provider-generated relative names away
+    # from unrelated job files and earlier verified downloads.
+    destination = Path(tempfile.mkdtemp(prefix="direct-", dir=destination))
+    return _download_asset(url, destination, yt_dlp)
+
+
+def _download_asset(url, destination, yt_dlp):
     options = {
         "noplaylist": True,
         "outtmpl": str(destination / "%(extractor_key)s" / "%(id)s.%(ext)s"),
         "restrictfilenames": True,
-        "overwrites": True,
+        "overwrites": False,
         "quiet": True,
         "no_warnings": True,
         "socket_timeout": 30,
@@ -145,7 +162,7 @@ def download(url: str, job: Path) -> dict:
 def write_rights_report(job: Path, records: list[dict]) -> None:
     target = job / "analysis"
     target.mkdir(parents=True, exist_ok=True)
-    (target / "asset_rights.json").write_text(json.dumps({"assets": records}, indent=2, ensure_ascii=False), encoding="utf-8")
+    write_text_atomically(target / "asset_rights.json", json.dumps({"assets": records}, indent=2, ensure_ascii=False))
     lines = ["# Downloaded asset rights", "", "Review each asset's license and source terms before use or publication.", ""]
     def safe(value):
         value = re.sub(r"\s+", " ", str(value or ""))
@@ -169,4 +186,4 @@ def write_rights_report(job: Path, records: list[dict]) -> None:
         if rights.get("error"):
             lines.append(f"- Download error: {safe(rights['error'])}")
         lines.append("")
-    (target / "asset_rights.md").write_text("\n".join(lines), encoding="utf-8")
+    write_text_atomically(target / "asset_rights.md", "\n".join(lines))

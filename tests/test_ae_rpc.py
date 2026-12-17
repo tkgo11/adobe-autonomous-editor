@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import sys
@@ -16,13 +16,15 @@ import ae_rpc
 
 @unittest.skipUnless(shutil.which("node"), "Node is needed to execute generated JSX")
 class GeneratedJSXTests(unittest.TestCase):
-    def run_plan(self, actions, host, *, result_name="result.json", managed=False, **plan):
+    def run_plan(self, actions, host, *, result_name="result.json", managed=False, fixture_scope=False, **plan):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
             result = base / result_name
             script = base / "runner.js"
             if managed:
                 plan["jobRoot"] = str(base)
+            if fixture_scope:
+                plan["expectedProjectPath"] = str(base / "fixture.aep")
             script.write_text(
                 """
 const fs = require("node:fs");
@@ -40,6 +42,7 @@ class CompItem {
   constructor(name, id, layers = []) { this.name = name; this.id = id; this.layers = layers; this.numLayers = layers.length; }
   layer(index) { return typeof index === "number" ? this.layers[index - 1] : this.layers.find(l => l.name === index); }
 }
+const $ = {os: process.platform === "win32" ? "Windows fixture" : "Macintosh fixture"};
 const CloseOptions = {DO_NOT_SAVE_CHANGES: 1, PROMPT_TO_SAVE_CHANGES: 2};
 const KeyframeInterpolationType = { LINEAR: 1, BEZIER: 2, HOLD: 3 };
 const PropertyValueType = { SHAPE: 1, MARKER: 2, TEXT_DOCUMENT: 3, CUSTOM_VALUE: 4, OneD: 5 };
@@ -49,7 +52,7 @@ const state = {};
 const base = __dirname;
 const app = {beginUndoGroup() {}, endUndoGroup() {}};
 function withItems(items) {
-  app.project = {numItems: items.length, item(i) { return items[i-1]; }};
+  app.project = {file: {fsName: path.join(base, "fixture.aep")}, numItems: items.length, item(i) { return items[i-1]; }};
 }
 """ + host + "\n" + ae_rpc.compile_jsx({**plan, "actions": actions}, result)
                 + "\nprocess.stdout.write(JSON.stringify(state));\n",
@@ -97,6 +100,81 @@ app.project = {file: {fsName: "/user.aep"}, items: {addFolder() { state.changed 
 """, expectedProjectPath="/job.aep")
         self.assertFalse(output["ok"])
         self.assertEqual(state, {})
+
+    def test_standalone_mutation_cannot_modify_unowned_dirty_project(self):
+        output, state = self.run_plan([{"op": "createFolder", "name": "Title"}], """
+app.project = {dirty:true, file: {fsName: path.join(base, 'unrelated.aep')},
+  items: {addFolder() { state.changed = true; }}};
+""")
+        self.assertFalse(output["ok"], output)
+        self.assertEqual(state, {})
+
+    def test_standalone_created_project_is_owned_by_followup_actions(self):
+        output, state = self.run_plan([{"op": "newProject"}, {"op": "createFolder", "name": "Title"}], """
+app.project = {numItems: 0, dirty: false, file: null};
+app.newProject = () => (app.project = {numItems: 0, dirty: false, file: null,
+    items: {addFolder(name) { state.created = name; }}});
+""")
+        self.assertTrue(output["ok"], output)
+        self.assertEqual(state, {"created": "Title"})
+
+    def test_standalone_explicitly_opened_project_is_owned_by_followup_actions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "test.aep"
+            target.write_text("fixture", encoding="utf-8")
+            output, state = self.run_plan([{"op": "openProject", "path": str(target)},
+                                           {"op": "createFolder", "name": "Title"}], """
+app.project = {numItems: 0, dirty: false, file: null};
+app.open = file => (app.project = {numItems: 0, dirty: false, file,
+    items: {addFolder(name) { state.created = name; }}});
+""")
+        self.assertTrue(output["ok"], output)
+        self.assertEqual(state, {"created": "Title"})
+
+    def test_confirming_an_already_open_project_does_not_confer_ownership(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "already-open.aep"
+            encoded = json.dumps(str(target), ensure_ascii=False)
+            output, state = self.run_plan([{"op": "openProject", "path": str(target)},
+                                           {"op": "createFolder", "name": "Title"}], f"""
+app.project = {{numItems: 0, dirty: true, file: new File({encoded}),
+  items: {{addFolder() {{ state.changed = true; }}}}}};
+app.open = () => {{ state.opened = true; }};
+""")
+        self.assertFalse(output["ok"], output)
+        self.assertEqual([result["op"] for result in output["actions"]], ["openProject"])
+        self.assertEqual(state, {})
+
+    def test_name_only_effect_mask_and_property_selectors_reject_duplicates(self):
+        host = """
+function property() { return {name: 'Amount', matchName: 'ADBE Amount', propertyValueType: PropertyValueType.OneD, value: 0,
+  setValue(value) { state.changed = value; this.value = value; }}; }
+function group(name, matchName, entries) { return {name, matchName, numProperties: entries.length,
+  property(selector) { return typeof selector === 'number' ? entries[selector - 1] :
+    entries.find(entry => entry.name === selector || entry.matchName === selector); }}; }
+const first = group('Blur', 'ADBE Blur', [property(), property()]);
+const effects = group('Effects', 'ADBE Effect Parade', [first, group('Blur', 'ADBE Blur', [property()])]);
+const masks = group('Masks', 'ADBE Mask Parade', [group('Mask', 'ADBE Mask Atom', []), group('Mask', 'ADBE Mask Atom', [])]);
+const layer = {...group('Layer', 'ADBE AV Layer', [effects, masks]), id: 5};
+withItems([new CompItem('Comp', 1, [layer])]);
+"""
+        attempts = [
+            {"op": "setEffectProperty", "effectName": "BLUR", "property": 1, "value": 4},
+            {"op": "setEffectProperty", "effectIndex": 1, "property": "Amount", "value": 4},
+            {"op": "setMaskProperties", "maskName": "Mask", "inverted": True},
+            {"op": "setProperty", "path": ["ADBE Effect Parade", "ADBE Blur", 1], "value": 4},
+        ]
+        for action in attempts:
+            with self.subTest(action=action):
+                output, state = self.run_plan([{**action, "comp": 1, "layerId": 5}], host, fixture_scope=True)
+                self.assertFalse(output["ok"], output)
+                self.assertIn("Ambiguous", output["error"])
+                self.assertEqual(state, {})
+        output, state = self.run_plan([{"op": "setEffectProperty", "comp": 1, "layerId": 5,
+                                        "effectName": "Blur", "effectIndex": 2, "property": 1, "value": 4}],
+                                      host, fixture_scope=True)
+        self.assertTrue(output["ok"], output)
+        self.assertEqual(state, {"changed": 4})
 
     def test_managed_action_requires_job_owned_project(self):
         output, state = self.run_plan([{"op": "createFolder", "name": "Title"}], """
@@ -152,7 +230,7 @@ app.project.renderQueue = {
     numOutputModules: 1, outputModule() { return outputModule; }}; rows.push(row); return row;}},
   render() {rows[0].status = RQItemStatus.DONE; fs.writeFileSync(outputModule.file.fsName, 'rendered');}
 };
-""")
+""", fixture_scope=True)
             self.assertTrue(output["ok"], output)
             self.assertEqual(output["actions"][1]["artifacts"], [{
                 "queueIndex": 1, "compId": 41, "path": str(artifact), "size": 8,
@@ -170,7 +248,7 @@ app.project.renderQueue = {
     rows.push(row); return row;}},
   render() {state.started = true;}
 };
-""")
+""", fixture_scope=True)
         self.assertFalse(output["ok"], output)
         self.assertEqual(state, {})
 
@@ -181,11 +259,12 @@ withItems([new CompItem("Comp", 1), new CompItem("Comp", 2, layers)]);
 """
         for comp in ("Comp", {"id": 2}):
             with self.subTest(comp=comp):
-                output, _ = self.run_plan([{"op": "setLayerTiming", "comp": comp, "name": "Layer", "inPoint": 1}], host)
+                output, _ = self.run_plan([{"op": "setLayerTiming", "comp": comp, "name": "Layer", "inPoint": 1}], host, fixture_scope=True)
                 self.assertIn("ambiguous", output["error"].lower())
         output, state = self.run_plan(
             [{"op": "setLayerTiming", "comp": {"id": 2}, "layerId": 6, "inPoint": 1}],
             host + "Object.defineProperty(layers[1], 'inPoint', {set(v) {state.inPoint = v;}});",
+            fixture_scope=True,
         )
         self.assertTrue(output["ok"], output)
         self.assertEqual(state, {"inPoint": 1})
@@ -196,7 +275,7 @@ const property = {setInterpolationTypeAtKey(index, a, b) { state.changed = [inde
 withItems([new CompItem("Comp", 1, [{name: "Layer", property() { return property; }}])]);
 """
         output, state = self.run_plan([{"op":"setKeyframeInterpolation", "comp":"Comp", "name":"Layer", "path":["Position"],
-                                        "keyIndex":1, "inType":"TYPO"}], host)
+                                        "keyIndex":1, "inType":"TYPO"}], host, fixture_scope=True)
         self.assertFalse(output["ok"])
         self.assertIn("interpolation", output["error"].lower())
         self.assertEqual(state, {})
@@ -215,7 +294,7 @@ const property = {
   get expressionError() { return state.expression === "bad(" ? "SyntaxError" : ""; }
 };
 withItems([new CompItem("Comp", 1, [{name: "Layer", property() { return property; }}])]);
-""")
+""", fixture_scope=True)
         self.assertFalse(output["ok"])
         self.assertIn("SyntaxError", output["error"])
         self.assertEqual(state, {"expression": "value", "enabled": True})
@@ -228,23 +307,24 @@ const property = {
   setValue(value) { state.nativeShape = value instanceof Shape; this.value = value; }
 };
 withItems([new CompItem("Comp", 1, [{name: "Layer", property() { return property; }}])]);
-""")
+""", fixture_scope=True)
         self.assertTrue(output["ok"], output)
         self.assertEqual(state, {"nativeShape": True})
 
     def test_render_refuses_unrelated_armed_queue_row(self):
         output, state = self.run_plan([{"op": "renderQueueRender"}], """
-app.project = {renderQueue: {numItems: 1, item() { return {render: true, status: RQItemStatus.QUEUED}; },
+app.project = {file: {fsName: path.join(base, "fixture.aep")}, renderQueue: {numItems: 1, item() { return {render: true, status: RQItemStatus.QUEUED}; },
     render() { state.started = true; }
 }};
-""")
+""", fixture_scope=True)
         self.assertFalse(output["ok"])
         self.assertEqual(state, {})
 
     def test_menu_without_verifier_does_not_run(self):
         output, state = self.run_plan([{"op": "executeMenuCommand", "commandId": 42}], """
+withItems([]);
 app.executeCommand = id => { state.command = id; };
-""")
+""", fixture_scope=True)
         self.assertFalse(output["ok"])
         self.assertEqual(state, {})
 
@@ -313,12 +393,16 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual(output["outcome"], "UNKNOWN_OUTCOME")
 
     def test_mac_dispatch_uses_documented_script_event_and_separate_jsx_argument(self):
-        bundle = Path('/Applications/Adobe After Effects 2025/Adobe After Effects 2025.app')
+        bundle = PurePosixPath('/Applications/Adobe After Effects 2025/Adobe After Effects 2025.app')
         binary = bundle / "Contents/MacOS/After Effects"
-        jsx = Path('/tmp/타이틀 "1".jsx')
+        with tempfile.TemporaryDirectory() as directory:
+            jsx = Path(directory) / '타이틀 1.jsx'
+            self.check_mac_dispatch(binary, bundle, jsx)
+
+    def check_mac_dispatch(self, binary, bundle, jsx):
         command = ae_rpc.dispatch_command(str(binary), jsx, system="Darwin")
         self.assertEqual(command[0], "/usr/bin/osascript")
-        self.assertEqual(command[-1], str(jsx))
+        self.assertEqual(command[-1], str(jsx.resolve()))
         self.assertTrue(any("DoScriptFile" in argument for argument in command))
         self.assertTrue(any(str(bundle) in argument for argument in command))
 

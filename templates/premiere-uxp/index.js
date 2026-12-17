@@ -364,6 +364,18 @@ function selectionKey(clip) {
   return JSON.stringify([clip.mediaType, clip.trackId, clip.projectItemId, clip.startTicks]);
 }
 
+function timesOverlap(leftStart, leftEnd, rightStart, rightEnd) {
+  return BigInt(leftStart) < BigInt(rightEnd) && BigInt(leftEnd) > BigInt(rightStart);
+}
+
+function assertClipRange(item, otherClips, start, end) {
+  if (BigInt(start) < 0n || BigInt(end) <= BigInt(start)) throw new Error("Clip must occupy a positive interval");
+  if (otherClips.some(clip => clip.mediaType === item.mediaType && clip.trackId === item.trackId &&
+      timesOverlap(start, end, clip.startTicks, clip.endTicks))) {
+    throw new Error("Clip edit would overlap another clip on the target track");
+  }
+}
+
 function timelineAfterRemoval(before, selected, ripple) {
   const remaining = before.filter(clip => !selected.has(selectionKey(clip)));
   if (!ripple) return remaining;
@@ -467,7 +479,7 @@ const handlers = {
       .setPromptIfDirty(true)
       .setShowCancelButton(true)
       .setSaveWorkspace(false);
-    requireHostTrue(await project.save(), "Save project before close");
+    if (args.saveBeforeClose === true) requireHostTrue(await project.save(), "Save project before close");
     requireHostTrue(await project.close(options), "Close project");
     verify(!await ppro.Project.getProject(ppro.Guid.fromString(args.projectGuid)), "closed project is no longer open");
     return { closed: true, guid: args.projectGuid };
@@ -774,8 +786,16 @@ const handlers = {
 
   async setProjectItemInOut(args) {
     const p = await activeProject(args); const clip = ppro.ClipProjectItem.cast(await findProjectItem(p, args.projectItemId));
-    const action = clip.createSetInOutPointsAction(tick(args.inSeconds), tick(args.outSeconds));
-    transact(p, action, "Set project item in/out"); return { ok: true };
+    const start = tick(args.inSeconds);
+    const end = tick(args.outSeconds);
+    if (start.seconds < 0 || end.seconds <= start.seconds) throw new Error("Clip out point must follow its nonnegative in point");
+    const mediaType = ppro.Constants.MediaType.ANY;
+    if (!clip?.getInPoint || !clip.getOutPoint || mediaType === undefined) throw new Error("Clip in/out readback is unavailable");
+    transact(p, clip.createSetInOutPointsAction(start, end), "Set project item in/out");
+    const inPoint = timeSnapshot(await clip.getInPoint(mediaType));
+    const outPoint = timeSnapshot(await clip.getOutPoint(mediaType));
+    verify(inPoint.ticks === start.ticks && outPoint.ticks === end.ticks, "project item in and out points");
+    return { inPoint, outPoint };
   },
 
   async editTrackItem(args) {
@@ -812,6 +832,23 @@ const handlers = {
       if (typeof args.name !== "string" || !args.name) throw new Error("name must be a nonempty string");
       actions.push(item.createSetNameAction(args.name));
     }
+    let preservedRanges = null;
+    let originalRange = null;
+    if (Object.keys(expected).length) {
+      const original = await summarizeTrackItem(item, index, track.id);
+      originalRange = { mediaType: args.mediaType || "video", trackId: track.id, projectItemId: original.projectItemId,
+        startTicks: original.times.start.ticks, endTicks: original.times.end.ticks };
+      const snapshots = await timelineRanges(s);
+      const key = selectionKey(originalRange);
+      verify(snapshots.filter(clip => selectionKey(clip) === key).length === 1, "stable clip range before editing");
+      preservedRanges = snapshots.filter(clip => selectionKey(clip) !== key);
+      if (preservedRanges.some(clip => clip.mediaType !== originalRange.mediaType &&
+          clip.projectItemId === originalRange.projectItemId &&
+          timesOverlap(originalRange.startTicks, originalRange.endTicks, clip.startTicks, clip.endTicks))) {
+        throw new Error("A synchronized A/V candidate requires a verified linked edit");
+      }
+      assertClipRange(originalRange, preservedRanges, expected.start ?? originalRange.startTicks, expected.end ?? originalRange.endTicks);
+    }
     transact(p, actions, "Edit track item");
     const selector = args.itemSelector;
     const located = selector ? await timelineItem(s, {
@@ -819,6 +856,14 @@ const handlers = {
     }) : { track, item, index };
     const actual = await summarizeTrackItem(located.item, located.index, located.track.id);
     for (const [key, ticks] of Object.entries(expected)) verify(actual.times[key].ticks === ticks, `clip ${key}`);
+    if (preservedRanges) {
+      const writtenRange = { ...originalRange, startTicks: actual.times.start.ticks, endTicks: actual.times.end.ticks };
+      const key = selectionKey(writtenRange);
+      const snapshots = await timelineRanges(s);
+      verify(snapshots.filter(clip => selectionKey(clip) === key).length === 1, "stable edited clip range");
+      verify(sameTimelineRanges(preservedRanges, snapshots.filter(clip => selectionKey(clip) !== key)), "unrelated timeline ranges");
+      assertClipRange(writtenRange, preservedRanges, writtenRange.startTicks, writtenRange.endTicks);
+    }
     if (args.disabled !== undefined) verify(actual.disabled === args.disabled, "clip disabled state");
     if (args.name !== undefined) verify(actual.name === args.name, "clip name");
     return actual;

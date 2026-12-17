@@ -42,6 +42,13 @@ class MediaEvidenceTests(unittest.TestCase):
         evidence = {"data": {"streams": [video]}}
         measure = lambda: next(row for row in qc.spec_checks(evidence, spec) if row["name"] == "display_aspect_ratio")
         self.assertEqual(measure()["state"], "PASS")
+        video["side_data_list"] = [{"side_data_type": "Display Matrix", "rotation": "-90"}]
+        rotated = measure()
+        self.assertEqual(rotated["actual"], "9/16")
+        self.assertEqual(rotated["state"], "FAIL")
+        video["side_data_list"][0]["rotation"] = 12.5
+        self.assertEqual(measure()["state"], "NOT_MEASURED")
+        del video["side_data_list"]
         video["sample_aspect_ratio"] = "1:1"
         self.assertEqual(measure()["state"], "FAIL")
         del video["sample_aspect_ratio"]
