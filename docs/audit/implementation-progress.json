@@ -1,0 +1,858 @@
+{
+  "schema_version": 1,
+  "baseline": "491d39d30d0a7fb6eacbb1df631a4dbe0af98a2a",
+  "status": "PARTIALLY_IMPLEMENTED_WITH_EXTERNAL_BLOCKERS",
+  "inventory_scope": "사용자 지정 식별자 94개. ID 없는 문서, 설치, CI, 출시 조건은 별도 표에 기록.",
+  "requirements": [
+    {
+      "id": "OBJ-001",
+      "name": "전체 기능 범위",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "OBJ-002",
+      "name": "자율 제작",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "OBJ-003",
+      "name": "검증과 수락",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "OBJ-004",
+      "name": "작업물 보존",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "ENG-001",
+      "name": "Superpowers 실제 적용",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "ENG-002",
+      "name": "독립 에이전트",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "ENG-003",
+      "name": "초기 기준 수립",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/initial-findings.md"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "ENG-004",
+      "name": "지속 실행 기록",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit",
+        "docs/plans/implementation.md"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "ENG-005",
+      "name": "요구사항별 구현 루프",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "DISC-001",
+      "name": "공식 인터페이스 조사",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/capability-discovery.md"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "DISC-002",
+      "name": "호스트 기능 조사",
+      "status": "BLOCKED_BY_EXTERNAL_REQUIREMENT",
+      "evidence": [],
+      "limitation": "실제 호스트에서 실행 및 확인 필요"
+    },
+    {
+      "id": "DISC-003",
+      "name": "외부 소스 대조",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/capability-discovery.md"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "DISC-004",
+      "name": "기능 레지스트리",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/capability-registry.json",
+        "docs/audit/crafting-advertised-capabilities.json"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "ARCH-001",
+      "name": "실행 레이어",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "ARCH-002",
+      "name": "작업 계약",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "runtime/operation_contracts.py"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "ARCH-003",
+      "name": "편집 정책",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "runtime/execute_plan.py",
+        "tests/test_execution_safety.py"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "ARCH-004",
+      "name": "동적 기능 발견",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "BUG-001",
+      "name": "RPC 상관관계",
+      "status": "IMPLEMENTED_AND_OFFLINE_VERIFIED",
+      "evidence": [
+        "runtime/orchestrator.py",
+        "runtime/rpc_client.py",
+        "templates/premiere-uxp/index.js",
+        "tests/test_rpc_protocol.py",
+        "tests/premiere_uxp.test.cjs"
+      ],
+      "limitation": "검증된 계약 범위는 연결된 테스트에서 정의"
+    },
+    {
+      "id": "BUG-002",
+      "name": "Premiere 오판정",
+      "status": "IMPLEMENTED_BUT_HOST_PENDING",
+      "evidence": [
+        "templates/premiere-uxp/index.js",
+        "tests/premiere_uxp.test.cjs"
+      ],
+      "limitation": "실제 호스트에서 실행 및 확인 필요"
+    },
+    {
+      "id": "BUG-003",
+      "name": "AE 기존 프로젝트 보호",
+      "status": "IMPLEMENTED_BUT_HOST_PENDING",
+      "evidence": [
+        "runtime/ae_rpc.py",
+        "tests/test_ae_rpc.py"
+      ],
+      "limitation": "실제 호스트에서 실행 및 확인 필요"
+    },
+    {
+      "id": "BUG-004",
+      "name": "AE 실행 검증",
+      "status": "IMPLEMENTED_BUT_HOST_PENDING",
+      "evidence": [
+        "runtime/ae_rpc.py",
+        "tests/test_ae_rpc.py"
+      ],
+      "limitation": "실제 호스트에서 실행 및 확인 필요"
+    },
+    {
+      "id": "BUG-005",
+      "name": "대체 경로 수락 조건",
+      "status": "IMPLEMENTED_AND_OFFLINE_VERIFIED",
+      "evidence": [
+        "runtime/operation_contracts.py",
+        "runtime/execute_plan.py",
+        "tests/test_execution_safety.py"
+      ],
+      "limitation": "검증된 계약 범위는 연결된 테스트에서 정의"
+    },
+    {
+      "id": "BUG-006",
+      "name": "안전한 재시도",
+      "status": "IMPLEMENTED_AND_OFFLINE_VERIFIED",
+      "evidence": [
+        "runtime/execution_journal.py",
+        "runtime/execute_plan.py",
+        "tests/test_execution_safety.py"
+      ],
+      "limitation": "검증된 계약 범위는 연결된 테스트에서 정의"
+    },
+    {
+      "id": "BUG-007",
+      "name": "실행 결과 지속성",
+      "status": "IMPLEMENTED_AND_OFFLINE_VERIFIED",
+      "evidence": [
+        "runtime/execution_journal.py",
+        "runtime/execute_plan.py",
+        "tests/test_execution_safety.py"
+      ],
+      "limitation": "검증된 계약 범위는 연결된 테스트에서 정의"
+    },
+    {
+      "id": "BUG-008",
+      "name": "공유 도구와 실행 정책",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "runtime/execute_plan.py",
+        "runtime/toolchain.py",
+        "tests/test_tool_supply.py"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "BUG-009",
+      "name": "호스트 감독",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "runtime/supervisor.py",
+        "runtime/initialize.py",
+        "tests/test_supervisor_safety.py"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "BUG-010",
+      "name": "데스크톱 입력 안전",
+      "status": "IMPLEMENTED_BUT_HOST_PENDING",
+      "evidence": [
+        "runtime/desktop_driver.py",
+        "tests/test_desktop_safety.py"
+      ],
+      "limitation": "실제 호스트에서 실행 및 확인 필요"
+    },
+    {
+      "id": "BUG-011",
+      "name": "미디어 증거",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "runtime/media_evidence.py",
+        "runtime/caption_quality.py",
+        "runtime/review_packet.py",
+        "scripts/qc.py",
+        "tests/test_media_evidence.py"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "BUG-012",
+      "name": "공급망과 CLI",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "runtime/crafting_apps.py",
+        "runtime/managed_release.py",
+        "runtime/release_io.py",
+        "tests/test_tool_supply.py"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "BUG-013",
+      "name": "계획 및 언어 라우팅",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "workflows/manifest.json",
+        "runtime/operation_contracts.py",
+        "tests/test_execution_safety.py"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "PR-001",
+      "name": "프로젝트 및 Production",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/capability-registry.json"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "PR-002",
+      "name": "미디어",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/capability-registry.json"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "PR-003",
+      "name": "시퀀스",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/capability-registry.json"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "PR-004",
+      "name": "타임라인",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/capability-registry.json"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "PR-005",
+      "name": "효과와 트랜지션",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/capability-registry.json"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "PR-006",
+      "name": "색보정과 이미지",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/capability-registry.json"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "PR-007",
+      "name": "오디오",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/capability-registry.json"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "PR-008",
+      "name": "캡션과 전사",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/capability-registry.json"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "PR-009",
+      "name": "그래픽과 통합",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/capability-registry.json"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "PR-010",
+      "name": "렌더와 앱 제어",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/capability-registry.json"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "PR-011",
+      "name": "Adobe AI",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/capability-registry.json"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "AE-001",
+      "name": "객체 조사와 ID",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/capability-registry.json"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "AE-002",
+      "name": "프로젝트와 컴포지션",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/capability-registry.json"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "AE-003",
+      "name": "레이어",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/capability-registry.json"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "AE-004",
+      "name": "속성과 애니메이션",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/capability-registry.json"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "AE-005",
+      "name": "텍스트와 모션",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/capability-registry.json"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "AE-006",
+      "name": "VFX",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/capability-registry.json"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "AE-007",
+      "name": "렌더",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/capability-registry.json"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "AE-008",
+      "name": "실행 인프라",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/capability-registry.json"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "UI-001",
+      "name": "구조화 입력",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "UI-002",
+      "name": "물리 입력",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "UI-003",
+      "name": "시각 이해",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "UI-004",
+      "name": "안전과 복구",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "MEDIA-001",
+      "name": "비디오 분석",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "MEDIA-002",
+      "name": "오디오 분석",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "MEDIA-003",
+      "name": "ML 백엔드",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "AUTO-001",
+      "name": "기획",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "AUTO-002",
+      "name": "제작과 편집",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "AUTO-003",
+      "name": "후반과 납품",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "AUTO-004",
+      "name": "워크플로 범위",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "AUTO-005",
+      "name": "창작 평가",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "EXEC-001",
+      "name": "상태 기계",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "EXEC-002",
+      "name": "실행 지속성",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "runtime/execution_journal.py",
+        "tests/test_execution_safety.py"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "EXEC-003",
+      "name": "동시성과 격리",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "EXEC-004",
+      "name": "복구 루프",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "QC-001",
+      "name": "기술 검증",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "scripts/qc.py",
+        "tests/test_media_evidence.py"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "QC-002",
+      "name": "측정 상태",
+      "status": "IMPLEMENTED_AND_OFFLINE_VERIFIED",
+      "evidence": [
+        "scripts/qc.py",
+        "tests/test_media_evidence.py"
+      ],
+      "limitation": "검증된 계약 범위는 연결된 테스트에서 정의"
+    },
+    {
+      "id": "QC-003",
+      "name": "검토 증거",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "runtime/review_packet.py",
+        "tests/test_media_evidence.py"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "QC-004",
+      "name": "최종 수락",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "MCP-001",
+      "name": "표준 서버",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "runtime/mcp_server.py",
+        "tests/test_mcp_server.py",
+        "docs/testing/mcp.md"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "MCP-002",
+      "name": "통합 오퍼레이션",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "MCP-003",
+      "name": "원격 보안",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "ENV-001",
+      "name": "설치",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "runtime/toolchain.py",
+        "runtime/crafting_apps.py",
+        "tests/test_tool_supply.py"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "ENV-002",
+      "name": "업데이트와 복구",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "SEC-001",
+      "name": "신뢰 경계",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/security-review.md"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "SEC-002",
+      "name": "보안 통제",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "runtime/bridge_secret.py",
+        "runtime/release_io.py",
+        "tests/test_bridge_secret.py",
+        "tests/test_tool_supply.py"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "SEC-003",
+      "name": "스크립트와 에이전트",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "SEC-004",
+      "name": "라이선스와 개인정보",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "TEST-001",
+      "name": "테스트 우선 개발",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/final-review.md",
+        "tests"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "TEST-002",
+      "name": "테스트 종류",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        ".github/workflows/selftest.yml",
+        "tests"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "TEST-003",
+      "name": "회귀 시나리오",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "tests"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "TEST-004",
+      "name": "커버리지",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/final-review.md"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "HOST-001",
+      "name": "실행 하네스",
+      "status": "IMPLEMENTED_BUT_HOST_PENDING",
+      "evidence": [
+        "tests/premiere_host.py",
+        "tests/host_ae.py",
+        "docs/testing/host-integration.md"
+      ],
+      "limitation": "실제 호스트에서 실행 및 확인 필요"
+    },
+    {
+      "id": "HOST-002",
+      "name": "Premiere 실호스트",
+      "status": "BLOCKED_BY_EXTERNAL_REQUIREMENT",
+      "evidence": [
+        "docs/testing/premiere-host.md"
+      ],
+      "limitation": "실제 호스트에서 실행 및 확인 필요"
+    },
+    {
+      "id": "HOST-003",
+      "name": "After Effects 실호스트",
+      "status": "BLOCKED_BY_EXTERNAL_REQUIREMENT",
+      "evidence": [
+        "docs/testing/after-effects-host.md"
+      ],
+      "limitation": "실제 호스트에서 실행 및 확인 필요"
+    },
+    {
+      "id": "HOST-004",
+      "name": "종단간 호스트 제작",
+      "status": "BLOCKED_BY_EXTERNAL_REQUIREMENT",
+      "evidence": [],
+      "limitation": "실제 호스트에서 실행 및 확인 필요"
+    },
+    {
+      "id": "HOST-005",
+      "name": "호스트 부재 처리",
+      "status": "IMPLEMENTED_AND_OFFLINE_VERIFIED",
+      "evidence": [
+        "docs/testing/host-integration.md"
+      ],
+      "limitation": "검증된 계약 범위는 연결된 테스트에서 정의"
+    },
+    {
+      "id": "REVIEW-001",
+      "name": "독립 코드 리뷰",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/final-review.md"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "REVIEW-002",
+      "name": "독립 감사",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/security-review.md",
+        "docs/audit/final-review.md"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "REVIEW-003",
+      "name": "기능 간극 검토",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/capability-discovery.md"
+      ],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "REVIEW-004",
+      "name": "재검토",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "TRACK-001",
+      "name": "상태 계약",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "TRACK-002",
+      "name": "추적 매핑",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    },
+    {
+      "id": "TRACK-003",
+      "name": "분모와 측정",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [],
+      "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
+    }
+  ],
+  "other_milestones": [
+    {
+      "name": "21 전체 CI 범위",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        ".github/workflows/selftest.yml"
+      ]
+    },
+    {
+      "name": "22 문서와 Agent Skill 전체 개정",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "SKILL.md"
+      ]
+    },
+    {
+      "name": "26 모든 구현 단계",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/plans/implementation.md"
+      ]
+    },
+    {
+      "name": "27 완료 게이트",
+      "status": "NOT_IMPLEMENTED",
+      "evidence": [
+        "docs/audit/final-review.md"
+      ]
+    }
+  ]
+}

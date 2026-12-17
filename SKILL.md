@@ -145,7 +145,7 @@ Do not respond “not possible through the API” when the UI itself can perform
 
 ## 1.4 Verification is mandatory
 
-After every major edit phase, verify state using at least one independent mechanism:
+Supply a typed, read-only postcondition for every mutating execution-plan action. After every major edit phase, independently inspect the result with one or more of these methods.
 
 - query the Crafting App or Adobe project state;
 - inspect exported XML/metadata where appropriate;
@@ -170,7 +170,7 @@ Use `filmcraft-cli` first for nonlinear editing, media organization, timeline as
 
 Use `effectcraft-cli` first for motion graphics, compositing, animation, effects, tracking/roto, and render-queue work. Discover schemas with `effectcraft-cli exec --list --schemas --json`, mutate `.ecproj` files with explicit save flags, and inspect/render frames after changes. Preserve `.ecproj` as the editable primary project when EffectCraft is used.
 
-Every eligible execution-plan operation must name the matching Crafting App engine as its primary action and place Adobe actions under ordered `fallbacks`. Do not preemptively choose Adobe because it is installed or familiar. A fallback is justified only by a missing command/capability, a CLI failure, an unsupported source/delivery constraint, or failed independent verification, and the execution report must retain that evidence.
+Every eligible execution-plan operation must name the matching Crafting App engine as its primary action and place Adobe actions under ordered `fallbacks`. Do not preemptively choose Adobe because it is installed or familiar. Use an ordered fallback only when the available evidence establishes that the preceding mutation did not dispatch. Apply the same typed acceptance criteria to every path. Stop on an uncertain outcome and use fresh inspection for reconciliation.
 
 ## Adobe fallback tiers
 
@@ -808,3 +808,7 @@ Use the accompanying files as building blocks:
 - `templates/premiere-uxp/*` — explicit Premiere UXP command bridge, not a starter stub.
 - `tests/selftest.py` — offline package/runtime structural self-test.
 - `references/control-surfaces.md` and `references/runtime-architecture.md` — compatibility and runtime architecture notes.
+
+## Execution evidence and recovery
+
+Read the job capability report and select a supported engine before editing. Give each mutation a typed read-only postcondition or use an engine that writes and verifies its own evidence. Use explicitly scoped project, sequence, and clip identities and re-inspect after a prior operation changes them. Respect the job's initialized editor policy across fallback and verification actions. Resume from the journal and reconcile uncertain mutations against the host state before any repair. Validate the delivered video, native project when required, and requested creative review evidence before declaring the job complete. See [execution architecture](references/runtime-architecture.md) and [host verification](docs/testing/host-integration.md).

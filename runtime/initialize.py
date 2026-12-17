@@ -13,7 +13,6 @@ import hashlib
 import json
 import os
 import platform
-import secrets
 import shutil
 import stat
 import subprocess
@@ -24,24 +23,33 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from broker_util import read_json, start_broker
+from bridge_secret import prepare_secret, save_secret
+from broker_util import read_json, start_broker, broker_start_allowed, premiere_launch_allowed
 from asset_download import DownloadError, download, is_url, public_url, rights_record, safe_error_message, write_rights_report
 from source_inventory import fingerprint
 from crafting_apps import APPS as CRAFTING_APPS
 from crafting_apps import discover as discover_crafting_app
 from crafting_apps import install_video_clis, probe as probe_crafting_app
+from managed_release import fallback_state_directory, private_state_directory
 from package_bridge import package as package_bridge
 from platform_support import desktop_probe, find_adobe_tool, find_upia, launch_application, product_version, upia_install_command
 from toolchain import ensure_media_tools, probe_system_media_tools
 
 
 def ensure_dirs(job):
-    for d in [
+    job.mkdir(parents=True, exist_ok=True)
+    for directory in [
         "source", "proxies", "analysis", "plans", "projects/filmcraft", "projects/effectcraft",
         "projects/premiere", "projects/after-effects",
         "assets", "previews", "renders", "qc", "logs", "recovery/init-history", "temp", "runtime",
     ]:
-        (job / d).mkdir(parents=True, exist_ok=True)
+        current = job
+        for component in Path(directory).parts:
+            current /= component
+            current.mkdir(exist_ok=True, mode=0o700)
+            info = current.lstat()
+            if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ValueError(f"Job directory cannot traverse a link: {current}")
 
 
 def sha256(path: Path):
@@ -194,23 +202,28 @@ def machine_state_dir(explicit_dir, job: Path):
     An explicit directory is never silently replaced.
     """
     fallback_candidate = None
+    explicit_dir = explicit_dir or os.environ.get("AAE_STATE_DIR")
     if explicit_dir:
-        candidates = [Path(explicit_dir).expanduser()]
+        candidates = [Path(explicit_dir).expanduser().absolute()]
     else:
         fallback_candidate = _fallback_machine_state_dir()
         candidates = [
-            Path.home() / ".adobe-autonomous-editor",
+            Path.home().resolve() / ".adobe-autonomous-editor",
             fallback_candidate,
         ]
 
     for candidate in candidates:
+        resolved_job = job.resolve()
+        if candidate == resolved_job or resolved_job in candidate.parents:
+            continue
         if candidate == fallback_candidate:
             if _prepare_private_fallback(candidate):
                 return candidate.resolve()
             continue
         try:
-            candidate.mkdir(parents=True, exist_ok=True)
-        except OSError:
+            candidate.mkdir(parents=True, exist_ok=True, mode=0o700)
+            candidate = private_state_directory(candidate)
+        except (OSError, ValueError):
             continue
         if os.access(candidate, os.R_OK | os.W_OK | os.X_OK):
             return candidate.resolve()
@@ -222,12 +235,7 @@ def machine_state_dir(explicit_dir, job: Path):
 
 def _fallback_machine_state_dir() -> Path:
     """Return a stable, per-user state path when the home directory is read-only."""
-    if hasattr(os, "getuid"):
-        identity = f"uid-{os.getuid()}"
-    else:
-        import getpass
-        identity = "user-" + "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in getpass.getuser())
-    return Path(tempfile.gettempdir()) / f"adobe-autonomous-editor-{identity}"
+    return fallback_state_directory()
 
 
 def _prepare_private_fallback(path: Path) -> bool:
@@ -299,20 +307,14 @@ def main():
     # One machine-local secret permits the installed bridge to be reused across jobs.
     global_dir = machine_state_dir(ns.state_dir, job)
     global_secret = global_dir / "bridge-secret.txt"
-    if not global_secret.exists() or not global_secret.read_text(encoding="utf-8", errors="replace").strip():
-        global_secret.write_text(secrets.token_urlsafe(32), encoding="utf-8")
-    for p in (global_dir, global_secret):
-        try:
-            os.chmod(p, 0o700 if p.is_dir() else 0o600)
-        except OSError:
-            pass
-    secret = global_secret.read_text(encoding="utf-8").strip()
-    secret_file = job / "runtime/bridge-secret.txt"
-    secret_file.write_text(secret, encoding="utf-8")
-    try:
-        os.chmod(secret_file, 0o600)
-    except OSError:
-        pass
+    runtime_dir = job / "runtime"
+    if runtime_dir != runtime_dir.resolve(strict=True) or runtime_dir.is_symlink():
+        raise ValueError("Job runtime cannot be a redirected directory")
+    if os.name != "nt":
+        runtime_dir.chmod(0o700)
+    secret = prepare_secret(global_secret)
+    secret_file = runtime_dir / "bridge-secret.txt"
+    save_secret(secret_file, secret)
 
     media_tools = ensure_media_tools(global_dir) if ns.install_media_tools else probe_system_media_tools()
 
@@ -371,7 +373,11 @@ def main():
     write_rights_report(job, rights_records)
     if resolved_sources:
         inv_cmd = [sys.executable, str(skill / "runtime/source_inventory.py"), *resolved_sources, "--out", str(inventory_path)]
-        p = subprocess.run(inv_cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        inventory_env = os.environ.copy()
+        inventory_probe = verified_media_path(media_tools, "ffprobe")
+        if inventory_probe:
+            inventory_env["PATH"] = os.pathsep.join([str(Path(inventory_probe).parent), inventory_env.get("PATH", "")])
+        p = subprocess.run(inv_cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=inventory_env)
         inventory_run = {"returncode": p.returncode, "stdout": p.stdout[-8000:], "stderr": p.stderr[-8000:]}
     else:
         inventory_path.write_text(json.dumps({"sources": []}, indent=2), encoding="utf-8")
@@ -458,21 +464,28 @@ def main():
     existing = asyncio.run(controller_call(secret, "broker.status", 3, ns.control_uri))
     if existing.get("ok"):
         broker.update({"broker_reachable": True, "reused": True, "status": existing.get("result")})
-    elif ns.start_broker:
+    elif ns.start_broker and broker_start_allowed(existing):
         try:
             proc = start_broker(skill, job, secret_file, ns.control_uri)
             broker.update({"started": True, "pid": proc.pid, "state": str(job / "runtime/broker-state.json")})
             time.sleep(0.8)
-            status = asyncio.run(controller_call(secret, "broker.status", 3, ns.control_uri))
+            existing = asyncio.run(controller_call(secret, "broker.status", 3, ns.control_uri))
+            status = existing
             broker.update({"broker_reachable": bool(status.get("ok")), "status": status.get("result"), "broker_probe": status})
         except Exception as exc:
             broker["start_error"] = str(exc)
 
-    ping = asyncio.run(controller_call(secret, "ping", 4, ns.control_uri)) if broker.get("broker_reachable") else {"ok": False, "error": "broker unavailable"}
+    elif ns.start_broker:
+        broker["broker_probe"] = existing
+
+    pending = (broker.get("status") or {}).get("pending_requests", 0)
+    ping = ({"ok": False, "state": "BUSY"} if pending else
+            asyncio.run(controller_call(secret, "ping", 4, ns.control_uri)) if broker.get("broker_reachable") else
+            {"ok": False, "error": "broker unavailable"})
     broker["premiere_connected"] = bool(ping.get("ok"))
     broker["rpc_probe"] = ping
 
-    if (ns.launch_premiere or auto_needs_premiere) and tools["premiere"] and broker.get("broker_reachable") and not broker.get("premiere_connected"):
+    if (ns.launch_premiere or auto_needs_premiere) and tools["premiere"] and premiere_launch_allowed(existing, ping):
         try:
             launch_application(tools["premiere"])
             broker["premiere_launch_attempted"] = True
@@ -500,7 +513,7 @@ def main():
         ae_probe.update({"skipped": True, "reason": "Crafting Apps are healthy; probe Adobe only on targeted fallback refresh"})
     if tools["afterfx"] and adobe_required:
         plan = job / "temp/ae-selftest.json"
-        res = job / "temp/ae-selftest-result.json"
+        res = job / f"temp/ae-selftest-result-{uuid.uuid4().hex}.json"
         # An empty action list still exercises AfterFX -r and the result-file
         # round trip without opening, closing, saving, or mutating a project.
         plan.write_text(json.dumps(safe_ae_probe_plan()), encoding="utf-8")
@@ -544,7 +557,7 @@ def main():
 
     inventory = read_source_inventory(inventory_path)
     existing_sources = [s for s in inventory.get("sources", []) if s.get("exists")]
-    sources_ok = inventory_run.get("returncode") == 0 and bool(existing_sources)
+    sources_ok = inventory_run.get("returncode") == 0 and inventory.get("summary", {}).get("ok") is True
     adobe_any = bool(tools["premiere"] or tools["afterfx"])
     premiere_control = not tools["premiere"] or bool(broker.get("premiere_connected")) or desktop_available
     ae_control = not tools["afterfx"] or bool(ae_probe.get("script_rpc")) or desktop_available
@@ -593,7 +606,7 @@ def main():
         degraded_capabilities.append("premiere.desktop_fallback")
     blockers = []
     if not sources_ok:
-        blockers.append("no readable source media in inventory")
+        blockers.append("source inventory is empty, invalid, or contains unverified required files")
     blockers.extend(f"source download failed: {error}" for error in download_errors)
     if ns.editor_priority == "adobe-only" and not adobe_any:
         blockers.append("Adobe-only policy requested but neither Premiere Pro nor After Effects is installed")

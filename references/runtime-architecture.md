@@ -19,7 +19,7 @@ AI agent / execute_plan.py
         |         |
         |         +--> Premiere WebSocket :8765 <-- installed UXP bridge
         |
-        +--> ae_rpc.py --> generated explicit JSX --> After Effects executable -r
+        +--> ae_rpc.py --> generated explicit JSX --> Windows -r or macOS DoScriptFile
         |
         +--> desktop_driver.py --> Windows UIA or macOS Accessibility / input / screenshots
         |
@@ -42,9 +42,9 @@ New Premiere APIs should be added as explicit handlers and self-tested against t
 
 ## After Effects RPC
 
-`runtime/ae_rpc.py` compiles a JSON action plan into a bounded ExtendScript program. It covers common project/comp/layer/effect/property/keyframe/expression/render-queue operations and can execute a named/ID menu command when scripting has no higher-level method.
+`runtime/ae_rpc.py` compiles a JSON action plan into a bounded ExtendScript program. The generated result includes a unique execution ID and is published after the temporary file closes. The dispatcher checks both execution ID and successful action sequence. It reports an unknown outcome when the host may have accepted a job without returning a usable result.
 
-For a rare operation that is scriptable but missing from the DSL, the root agent may generate a one-off reviewed JSX file. The generic network endpoints must not accept arbitrary JSX/eval.
+Managed jobs carry a job directory for project and render paths. Project switching checks that the active project is clean and empty. Render queue actions verify execution-owned rows, queue completion and newly written files. The local CLI requires separate menu-command authorization and an observable active-item postcondition. See the [After Effects host integration instructions](../docs/testing/after-effects-host.md).
 
 ## UI fallback
 
@@ -60,4 +60,4 @@ The packaged executable baseline is FilmCraft CLI + EffectCraft CLI + Premiere U
 
 ## Failure semantics
 
-`bootstrap.py` creates the isolated job runtime, while `toolchain.py` provides a machine-local ffmpeg/ffprobe pair when the system has none. `execute_plan.py` supports FilmCraft and EffectCraft CLI actions, bounded retries, explicit verification actions, and ordered fallbacks for each operation. A FilmCraft mutation can therefore be independently queried and, if unsupported or unverifiable, downgraded to Premiere, AE, or desktop/UI without abandoning the rest of the job. When a Premiere fallback is first selected, the executor activates the packaged bridge, broker, and host on demand before retrying the operation. `crafting_apps.py` discovers installed CLIs or installs official checksum-verified releases under machine-local state. Transcription dependencies are installed lazily by the execution engine.
+`bootstrap.py` creates the isolated job runtime, while `toolchain.py` provides a machine-local ffmpeg/ffprobe pair when the system has none. `execute_plan.py` supports FilmCraft and EffectCraft CLI actions, bounded retries, explicit verification actions, and ordered fallbacks for each operation. Every mutation uses typed read-only verification. A known non-dispatch can select a fallback with the same acceptance criteria. Uncertain outcomes halt the job, and the journal retains operation intent and evidence for recovery. Premiere activation uses fresh host discovery and a bridge staged from the installed skill template. `crafting_apps.py` discovers installed CLIs or installs official checksum-verified releases under machine-local state. Transcription dependencies are installed lazily by the execution engine.

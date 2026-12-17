@@ -8,12 +8,13 @@ multimodal frame inspection for editorial decisions.
 from __future__ import annotations
 
 import argparse
-import json
 import re
 import shutil
 import subprocess
 from pathlib import Path
 
+from media_evidence import (LOCAL_INPUT, ensure_distinct_output, finite_float,
+                            first_stream, nonempty_file, probe_media, stream_map, write_json)
 from toolchain import restore_job_media_path
 
 
@@ -22,7 +23,7 @@ SILENCE_START_RE = re.compile(r"silence_start: (-?[0-9.]+)")
 SILENCE_END_RE = re.compile(r"silence_end: (-?[0-9.]+)")
 BLACK_RE = re.compile(r"black_start:([0-9.]+) black_end:([0-9.]+) black_duration:([0-9.]+)")
 LOUDNESS_I_RE = re.compile(r"I:\s*(-?[0-9.]+) LUFS")
-PEAK_RE = re.compile(r"Peak:\s*(-?[0-9.]+) dBFS")
+PEAK_RE = re.compile(r"Peak:\s*(-?[0-9.]+|-inf) dBFS")
 
 
 def run(cmd):
@@ -53,7 +54,7 @@ def parse_loudness(stderr_text):
     pm = PEAK_RE.findall(stderr_text)
     return {
         "integrated_lufs": float(im[-1]) if im else None,
-        "true_peak_dbfs": float(pm[-1]) if pm else None,
+        "true_peak_dbfs": ("-inf" if pm[-1] == "-inf" else float(pm[-1])) if pm else None,
     }
 
 
@@ -66,37 +67,61 @@ def main():
     ap.add_argument("--environment", help="job analysis/environment.json (required outside the runtime wrapper)")
     ns = ap.parse_args()
     media = Path(ns.media).resolve()
+    if not nonempty_file(media):
+        ap.error(f"Input must be a nonempty regular file: {media}")
+    if finite_float(ns.scene_threshold) is None or not 0 <= ns.scene_threshold <= 1:
+        ap.error("--scene-threshold must be between 0 and 1")
+    if finite_float(ns.min_silence) is None or ns.min_silence <= 0:
+        ap.error("--min-silence must be finite and positive")
+    dst = Path(ns.out).absolute()
+    ensure_distinct_output(media, dst)
     restore_job_media_path(ns.environment)
     ffmpeg, ffprobe = shutil.which("ffmpeg"), shutil.which("ffprobe")
     if not ffmpeg or not ffprobe:
         raise SystemExit("ffmpeg and ffprobe are required")
+    probe = probe_media(ffprobe, media)
+    if not probe["ok"]:
+        write_json(dst, {"ok": False, "media": str(media), "probe": probe})
+        print(dst)
+        return 2
 
-    code, out, err = run([ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", str(media)])
-    probe = json.loads(out) if code == 0 else {"error": err[-4000:]}
+    video = first_stream(probe["data"], "video")
+    audio = first_stream(probe["data"], "audio")
+    measurements = {}
+    cmd = [ffmpeg, "-hide_banner", "-nostats", "-xerror", *LOCAL_INPUT, "-i", str(media)]
+
+    def measure(name, stream, options, parser):
+        if stream is None:
+            measurements[name] = {"state": "NOT_APPLICABLE", "reason": "stream absent"}
+            return None
+        code, _, stderr = run([*cmd, *stream_map(stream), *options, "-f", "null", "-"])
+        if code:
+            measurements[name] = {"state": "BLOCKED", "returncode": code, "error": stderr[-4000:]}
+            return None
+        result = parser(stderr)
+        measurements[name] = {"state": "PASS", "returncode": code}
+        return result
 
     scene_expr = f"select='gt(scene,{ns.scene_threshold})',showinfo"
-    _, _, scene_err = run([ffmpeg, "-hide_banner", "-nostats", "-i", str(media), "-vf", scene_expr, "-an", "-f", "null", "-"])
-    scenes = parse_scenes(scene_err)
+    scenes = measure("scenes", video, ["-vf", scene_expr], parse_scenes)
+    black = measure("black", video, ["-vf", "blackdetect=d=0.15:pix_th=0.10"], parse_black)
+    silence = measure("silence", audio, ["-af", f"silencedetect=noise=-42dB:d={ns.min_silence}"], parse_silence)
+    loudness = measure("loudness", audio, ["-af", "ebur128=peak=true:framelog=verbose"], parse_loudness)
+    if loudness is not None and any(value is None for value in loudness.values()):
+        measurements["loudness"]["state"] = "NOT_MEASURED"
+        measurements["loudness"]["reason"] = "FFmpeg did not report all loudness metrics"
 
-    _, _, silence_err = run([ffmpeg, "-hide_banner", "-nostats", "-i", str(media), "-af", f"silencedetect=noise=-42dB:d={ns.min_silence}", "-vn", "-f", "null", "-"])
-    silence = parse_silence(silence_err)
-
-    _, _, black_err = run([ffmpeg, "-hide_banner", "-nostats", "-i", str(media), "-vf", "blackdetect=d=0.15:pix_th=0.10", "-an", "-f", "null", "-"])
-    black = parse_black(black_err)
-
-    _, _, loud_err = run([ffmpeg, "-hide_banner", "-nostats", "-i", str(media), "-af", "ebur128=peak=true", "-vn", "-f", "null", "-"])
-    audio = parse_loudness(loud_err[-16000:])
-
+    ok = all(entry["state"] in {"PASS", "NOT_APPLICABLE"} for entry in measurements.values())
     payload = {
-        "media": str(media), "probe": probe,
-        "scene_threshold": ns.scene_threshold, "scene_changes": scenes,
-        "silence_ranges": silence, "black_ranges": black,
-        "audio": audio,
+        "ok": ok, "media": str(media), "probe": probe, "measurements": measurements,
+        "scene_threshold": ns.scene_threshold, "scene_changes": scenes or [],
+        "silence_ranges": silence or [], "black_ranges": black or [],
+        "audio": loudness or {"integrated_lufs": None, "true_peak_dbfs": None},
     }
-    dst = Path(ns.out).resolve(); dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    write_json(dst, payload)
     print(dst)
+    return 0 if ok else 2
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

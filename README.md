@@ -215,22 +215,33 @@ When Python 3.10+ is absent, `provision_python.sh` downloads a platform-native `
 
 ## Plan execution
 
-A machine-readable execution plan can mix content analysis and control surfaces in one job. Each action may also declare bounded `retries`, post-action `verify` steps, and ordered `fallbacks`, allowing automatic per-operation downgrade such as UXP → platform desktop accessibility:
+A machine-readable plan can mix analysis, Crafting Apps, Adobe, desktop operations, and QC. Declare typed read-only postconditions for mutations. An ordered fallback must satisfy the same postcondition, and a mutation with an uncertain outcome stops for reconciliation.
+
+This example creates a disposable Premiere project and reads back its path. Replace the path with an absolute path inside the initialized job.
 
 ```json
 {
-  "editorPolicy": "crafting-first",
+  "version": 2,
+  "editorPolicy": "adobe-only",
   "actions": [
-    {"engine":"analysis","media":"D:/Footage/A001.mp4"},
-    {"engine":"transcribe","media":"D:/Footage/A001.mp4","model":"large-v3"},
-    {"engine":"filmcraft","argv":["--project","D:/EditJobs/job-001/projects/filmcraft/master.fcproj","--save","import","D:/Footage/A001.mp4"],"fallbacks":[{"engine":"premiere","op":"importFiles","args":{"paths":["D:/Footage/A001.mp4"]}}]},
-    {"engine":"effectcraft","argv":["exec","comp.new","--params","{\"name\":\"TITLE\",\"width\":1920,\"height\":1080,\"duration\":5,\"frameRate\":30}","--empty","--save-as","D:/EditJobs/job-001/projects/effectcraft/title.ecproj"],"fallbacks":[{"engine":"after_effects","actions":[{"op":"createComp","name":"TITLE","width":1920,"height":1080,"duration":5,"fps":30}]}]},
-    {"engine":"desktop","steps":[{"op":"screenshot","path":"D:/EditJobs/job-001/qc/premiere.png"}]},
-    {"engine":"qc","media":"D:/EditJobs/job-001/renders/final.mp4","spec":"D:/EditJobs/job-001/plans/delivery-spec.json"},
-    {"engine":"review","media":"D:/EditJobs/job-001/renders/final.mp4","frames":12}
+    {
+      "engine": "premiere",
+      "op": "createProject",
+      "args": { "path": "D:/EditJobs/job-001/projects/scratch.prproj" },
+      "idempotencyKey": "create-scratch-premiere-project",
+      "verify": {
+        "engine": "premiere",
+        "op": "projectState",
+        "assertions": [
+          {"path": "/result/project/path", "op": "eq", "value": "D:/EditJobs/job-001/projects/scratch.prproj"}
+        ]
+      }
+    }
   ]
 }
 ```
+
+The full plan contract includes artifact probes, fallback acceptance, the job journal, and recovery. [Execution plans and recovery](docs/execution-plans.md)
 
 Run follow-on commands through `scripts/run_runtime.ps1` on Windows or `scripts/run_runtime.sh` on macOS/Linux. These launch the requested tool with the job's virtual environment, which contains the dependencies installed during initialization. For example:
 
@@ -325,3 +336,9 @@ For normal licensed/installed environments, its design goal is to keep **editori
 - UXP WebSocket/networking: https://developer.adobe.com/premiere-pro/uxp/resources/recipes/network/
 - UXP plugin installation / UPIA: https://developer.adobe.com/premiere-pro/uxp/plugins/distribution/install/
 - Premiere Hybrid plugins: https://developer.adobe.com/premiere-pro/uxp/plugins/hybrid-plugins/
+
+## Verification and coverage
+
+The [capability registry](docs/audit/capability-matrix.md) tracks source operations and open host gaps. [Independent review and test evidence](docs/audit/final-review.md) records the verification boundary. Use the [disposable Adobe host tests](docs/testing/host-integration.md) to collect native evidence on a licensed host. The local [MCP setup](docs/testing/mcp.md) exposes job status and scoped, read-only Premiere inspection over stdio or authenticated loopback HTTP.
+
+Run plans with `runtime/execute_plan.py`. A mutating action uses typed read-only postconditions or built-in engine evidence. Explicit local authorization with `--allow-shell` permits reviewing and running shell actions under `crafting-first`. The executor persists intermediate intents and outcomes in the job's SQLite journal. A resumed action checks durable artifact content again. Use `durable: false` on an intermediate artifact check only if a subsequent step is expected to change that artifact. A plan's `PLAN_VERIFIED` status records its execution contract. Final video delivery also requires the separately specified job acceptance criteria.

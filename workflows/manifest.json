@@ -4,54 +4,54 @@
     {
       "id": "talking-head",
       "file": "talking-head.md",
-      "signals": ["talking head", "presenter", "commentary", "lecture", "testimonial", "single speaker"]
+      "signals": ["talking head", "presenter", "commentary", "lecture", "testimonial", "single speaker", "토킹헤드", "1인 발표", "강연", "발표자", "해설", "presentador", "conferencia"]
     },
     {
       "id": "short-form-vertical",
       "file": "short-form-vertical.md",
-      "signals": ["shorts", "reels", "tiktok", "vertical", "9:16", "short-form"]
+      "signals": ["shorts", "reels", "tiktok", "vertical", "9:16", "short-form", "쇼츠", "숏폼", "릴스", "세로 영상", "영상 세로", "vídeo vertical", "video vertical", "formato corto"]
     },
     {
       "id": "youtube-longform",
       "file": "youtube-longform.md",
-      "signals": ["youtube", "long-form", "essay", "review", "documentary", "explainer"]
+      "signals": ["youtube", "long-form", "essay", "review", "documentary", "explainer", "유튜브", "장편", "롱폼", "다큐멘터리", "비디오 에세이", "documental", "formato largo", "video ensayo"]
     },
     {
       "id": "interview-podcast",
       "file": "interview-podcast.md",
-      "signals": ["interview", "podcast", "panel", "roundtable", "conversation", "multiple speakers"]
+      "signals": ["interview", "podcast", "panel", "roundtable", "conversation", "multiple speakers", "인터뷰", "팟캐스트", "좌담회", "대담", "entrevista", "mesa redonda"]
     },
     {
       "id": "tutorial-screencast",
       "file": "tutorial-screencast.md",
-      "signals": ["tutorial", "screencast", "screen recording", "software demo", "walkthrough", "course"]
+      "signals": ["tutorial", "screencast", "screen recording", "software demo", "walkthrough", "course", "튜토리얼", "화면 녹화", "화면 캡처", "사용법", "강좌", "grabación de pantalla", "demostración de software"]
     },
     {
       "id": "event-highlight",
       "file": "event-highlight.md",
-      "signals": ["event", "wedding", "travel", "sports highlight", "concert", "montage", "recap"]
+      "signals": ["event", "wedding", "travel", "sports highlight", "concert", "montage", "recap", "행사 하이라이트", "결혼식", "공연 하이라이트", "여행 영상", "resumen del evento", "boda", "concierto"]
     },
     {
       "id": "commercial-product-ad",
       "file": "commercial-product-ad.md",
-      "signals": ["commercial", "ad", "advertisement", "product promo", "paid social", "brand spot", "cta"]
+      "signals": ["commercial", "ad", "advertisement", "product promo", "paid social", "brand spot", "cta", "제품 광고", "홍보 영상", "제품 소개", "브랜드 광고", "anuncio", "promoción de producto"]
     },
     {
       "id": "repurpose-master-to-social",
       "file": "repurpose-master-to-social.md",
-      "signals": ["repurpose", "clips", "cutdowns", "social clips", "multiple shorts", "from podcast", "from webinar"]
+      "signals": ["repurpose", "clips", "cutdowns", "social clips", "multiple shorts", "from podcast", "from webinar", "재가공", "재편집", "소셜 클립", "쇼츠로 나누", "recortes para redes", "reutilizar"]
     }
   ],
   "overlay_workflows": [
     {
       "id": "captions-localization",
       "file": "captions-localization.md",
-      "signals": ["caption", "subtitle", "srt", "vtt", "translate", "localize", "burned-in captions"]
+      "signals": ["caption", "subtitle", "srt", "vtt", "translate", "localize", "burned-in captions", "자막", "현지화", "번역", "subtítulo", "subtitulo", "traducción", "localización"]
     },
     {
       "id": "multicam-sync",
       "file": "multicam-sync.md",
-      "signals": ["multicam", "multiple cameras", "external audio", "sync", "timecode", "camera angles"]
+      "signals": ["multicam", "multiple cameras", "external audio", "sync", "timecode", "camera angles", "멀티캠", "다중 카메라", "카메라 동기화", "외부 오디오", "타임코드", "multicámara", "sincronización", "audio externo"]
     }
   ]
 }

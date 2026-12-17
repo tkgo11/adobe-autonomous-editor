@@ -14,8 +14,8 @@ import os
 import time
 from pathlib import Path
 
-from broker_util import read_json, start_broker
-from platform_support import launch_application
+from broker_util import broker_start_allowed, premiere_launch_allowed, start_broker
+from platform_support import find_adobe_tool, launch_application
 from rpc_client import call
 
 
@@ -66,8 +66,7 @@ def main():
         secret = (job / "runtime/bridge-secret.txt").read_text(encoding="utf-8").strip()
     except OSError as exc:
         raise SystemExit(f"Cannot read bridge secret (run initialize first): {exc}")
-    env = read_json(job / "analysis/environment.json", {})
-    premiere = (env.get("tools") or {}).get("premiere")
+    premiere = find_adobe_tool("premiere")
     events = job / "logs/supervisor-events.jsonl"
     state_path = job / "runtime/supervisor-state.json"
 
@@ -94,7 +93,7 @@ def main():
 
         broker = asyncio.run(probe(ns.control_uri, secret))
         broker_ok = bool(broker.get("ok"))
-        if not broker_ok:
+        if not broker_ok and broker_start_allowed(broker):
             if broker_restarts < ns.max_restarts:
                 proc = start_broker(skill, job, control_uri=ns.control_uri)
                 broker_restarts += 1
@@ -105,10 +104,13 @@ def main():
             else:
                 emit({"ts": now, "event": "broker_restart_limit", "error": broker.get("error")})
 
-        ping = asyncio.run(premiere_ping(ns.control_uri, secret)) if broker_ok else {"ok": False, "error": "broker unavailable"}
+        pending = (broker.get("result") or {}).get("pending_requests", 0)
+        ping = ({"ok": False, "state": "BUSY"} if broker_ok and pending else
+                asyncio.run(premiere_ping(ns.control_uri, secret)) if broker_ok else
+                {"ok": False, "error": "broker unavailable"})
         premiere_ok = bool(ping.get("ok"))
         # Bound app launches and avoid relaunch storms while Premiere is starting.
-        if broker_ok and not premiere_ok and premiere_launches < ns.max_premiere_launches and now - last_launch >= 30:
+        if premiere_launch_allowed(broker, ping) and premiere_launches < ns.max_premiere_launches and now - last_launch >= 30:
             ok, err = launch_premiere(premiere)
             premiere_launches += 1
             last_launch = now
@@ -116,7 +118,7 @@ def main():
                 emit({"ts": now, "event": "premiere_launch", "attempt": premiere_launches})
             else:
                 emit({"ts": now, "event": "premiere_launch_failed", "attempt": premiere_launches, "error": err})
-        elif broker_ok and not premiere_ok and premiere_launches >= ns.max_premiere_launches:
+        elif premiere_launch_allowed(broker, ping) and premiere_launches >= ns.max_premiere_launches:
             emit({"ts": now, "event": "premiere_launch_limit", "error": ping.get("error")})
 
         state = {

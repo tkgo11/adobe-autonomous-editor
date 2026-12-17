@@ -2,32 +2,28 @@
 """Install and expose routine local media tools without system-wide changes."""
 from __future__ import annotations
 
-import hashlib
 import html
 import json
 import os
 import platform
 import re
 import shutil
-import stat
 import subprocess
-import tarfile
 import tempfile
 import time
-import urllib.request
-import zipfile
+import uuid
 from pathlib import Path
+from urllib.parse import urlsplit
+
+from managed_release import contained_path, job_machine_state, private_state_directory, release_hashes, sha256_file, verified_release, write_manifest
+from release_io import download_release, extract_release as _extract, open_release, read_release_metadata
 
 
 USER_AGENT = "adobe-autonomous-editor-toolchain/1"
 
 
 def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for block in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
+    return sha256_file(path)
 
 
 def _probe(path: str) -> dict:
@@ -38,7 +34,7 @@ def _probe(path: str) -> dict:
         )
         first = (run.stdout or run.stderr).splitlines()
         return {
-            "ok": run.returncode == 0,
+            "ok": run.returncode == 0 and bool(first and re.match(r"^(ffmpeg|ffprobe) version \S+", first[0])),
             "returncode": run.returncode,
             "version": first[0] if first else None,
             "stderr": run.stderr[-2000:],
@@ -50,23 +46,11 @@ def _probe(path: str) -> dict:
 def _prepend(path: Path) -> None:
     value = str(path.resolve())
     entries = os.environ.get("PATH", "").split(os.pathsep)
-    if value not in entries:
-        os.environ["PATH"] = os.pathsep.join([value, *entries])
-
-
-def _request(url: str):
-    return urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    os.environ["PATH"] = os.pathsep.join([value, *(entry for entry in entries if entry != value)])
 
 
 def _download(url: str, destination: Path) -> None:
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    partial = destination.with_name(destination.name + ".partial")
-    try:
-        with urllib.request.urlopen(_request(url), timeout=300) as response, partial.open("wb") as output:
-            shutil.copyfileobj(response, output, length=1024 * 1024)
-        partial.replace(destination)
-    finally:
-        partial.unlink(missing_ok=True)
+    download_release(url, destination, USER_AGENT, timeout=300)
 
 
 def _is_musl_linux(system: str | None = None, libc: str | None = None) -> bool:
@@ -102,8 +86,7 @@ def _btbn_asset(system: str | None = None, machine: str | None = None, libc: str
 
 def _release_digest(asset: str, repo: str = "BtbN/FFmpeg-Builds", tag: str = "latest") -> str:
     url = f"https://github.com/{repo}/releases/expanded_assets/{tag}"
-    with urllib.request.urlopen(_request(url), timeout=60) as response:
-        page = response.read().decode("utf-8", "replace")
+    page = read_release_metadata(url, USER_AGENT, timeout=60)
     pattern = rf'aria-label="Copy to clipboard digest for {re.escape(html.escape(asset))}"[^>]*value="sha256:([0-9a-fA-F]{{64}})"'
     match = re.search(pattern, page)
     if not match:
@@ -112,82 +95,48 @@ def _release_digest(asset: str, repo: str = "BtbN/FFmpeg-Builds", tag: str = "la
 
 
 def _latest_release_tag(repo: str) -> str:
-    with urllib.request.urlopen(_request(f"https://github.com/{repo}/releases/latest"), timeout=60) as response:
-        final = response.geturl()
-    match = re.search(r"/releases/tag/([^/?#]+)$", final)
-    if not match or not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._-]*", match.group(1)):
-        raise RuntimeError(f"could not resolve a safe release tag for {repo}: {final}")
+    with open_release(f"https://github.com/{repo}/releases/latest", USER_AGENT, timeout=60) as response:
+        final = urlsplit(response.geturl())
+    match = re.fullmatch(rf"/{re.escape(repo)}/releases/tag/([0-9A-Za-z][0-9A-Za-z._-]*)", final.path, re.IGNORECASE)
+    if not match or final.hostname != "github.com":
+        raise RuntimeError(f"could not resolve a safe release tag for {repo}")
     return match.group(1)
-
-
-def _safe_target(root: Path, name: str) -> Path:
-    normalized = name.replace("\\", "/")
-    if normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
-        raise RuntimeError(f"unsafe absolute archive member: {name}")
-    target = (root / normalized).resolve()
-    base = root.resolve()
-    if target != base and base not in target.parents:
-        raise RuntimeError(f"unsafe archive traversal member: {name}")
-    return target
-
-
-def _extract(archive: Path, destination: Path) -> None:
-    destination.mkdir(parents=True, exist_ok=True)
-    if archive.suffix == ".zip":
-        with zipfile.ZipFile(archive) as bundle:
-            for member in bundle.infolist():
-                target = _safe_target(destination, member.filename)
-                if member.is_dir():
-                    target.mkdir(parents=True, exist_ok=True)
-                else:
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    with bundle.open(member) as source, target.open("wb") as output:
-                        shutil.copyfileobj(source, output)
-        return
-    with tarfile.open(archive, "r:xz") as bundle:
-        for member in bundle.getmembers():
-            target = _safe_target(destination, member.name)
-            if member.isdir():
-                target.mkdir(parents=True, exist_ok=True)
-            elif member.isfile():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                source = bundle.extractfile(member)
-                if source is None:
-                    raise RuntimeError(f"could not read archive member: {member.name}")
-                with source, target.open("wb") as output:
-                    shutil.copyfileobj(source, output)
-                target.chmod(member.mode & 0o777)
 
 
 def _find_binary(root: Path, name: str) -> Path | None:
     suffix = ".exe" if platform.system() == "Windows" else ""
     hits = sorted(root.rglob(name + suffix), key=lambda item: (len(item.parts), str(item)))
-    return hits[0].resolve() if hits else None
+    return contained_path(hits[0], root) if hits else None
 
 
 def _install_btbn(root: Path, asset: str) -> tuple[str, str, dict]:
     expected = _release_digest(asset)
     archive = root / "downloads" / asset
-    if not archive.exists() or _sha256(archive) != expected:
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    contained_path(archive.parent, root)
+    if archive.is_symlink() or not archive.is_file() or _sha256(archive) != expected:
         _download(f"https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/{asset}", archive)
+    contained_path(archive, root)
     actual = _sha256(archive)
     if actual != expected:
         raise RuntimeError(f"checksum mismatch for {asset}: expected {expected}, got {actual}")
-    release = root / "releases" / expected[:16]
-    if not release.exists():
-        release.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=".ffmpeg-", dir=str(release.parent)) as temp_raw:
-            temp = Path(temp_raw)
-            _extract(archive, temp)
-            Path(temp_raw).replace(release)
-    ffmpeg = _find_binary(release, "ffmpeg")
-    ffprobe = _find_binary(release, "ffprobe")
-    if not ffmpeg or not ffprobe:
-        raise RuntimeError(f"{asset} did not contain ffmpeg and ffprobe")
-    if platform.system() != "Windows":
-        ffmpeg.chmod(ffmpeg.stat().st_mode | 0o700)
-        ffprobe.chmod(ffprobe.stat().st_mode | 0o700)
-    return str(ffmpeg), str(ffprobe), {"asset": asset, "archive_sha256": actual, "expected_sha256": expected}
+    parent = root / "releases"
+    parent.mkdir(parents=True, exist_ok=True)
+    contained_path(parent, root)
+    release = parent / f"{expected[:16]}-{uuid.uuid4().hex}"
+    with tempfile.TemporaryDirectory(prefix=".ffmpeg-", dir=str(parent)) as temp_raw:
+        temp = Path(temp_raw)
+        _extract(archive, temp)
+        ffmpeg = _find_binary(temp, "ffmpeg")
+        ffprobe = _find_binary(temp, "ffprobe")
+        if not ffmpeg or not ffprobe:
+            raise RuntimeError(f"{asset} did not contain ffmpeg and ffprobe")
+        if platform.system() != "Windows":
+            ffmpeg.chmod(ffmpeg.stat().st_mode | 0o700)
+            ffprobe.chmod(ffprobe.stat().st_mode | 0o700)
+        temp.replace(release)
+    paths = [str(release / path.relative_to(temp)) for path in (ffmpeg, ffprobe)]
+    return paths[0], paths[1], {"asset": asset, "archive_sha256": actual, "expected_sha256": expected, "release": str(release)}
 
 
 def _static_asset_names(system: str, machine: str | None = None) -> tuple[str, str]:
@@ -209,36 +158,46 @@ def _install_static(root: Path, system: str) -> tuple[str, str, dict]:
     repo = "eugeneware/ffmpeg-static"
     tag = _latest_release_tag(repo)
     assets = _static_asset_names(system)
-    target = root / "releases" / tag
+    releases = root / "releases"
+    releases.mkdir(parents=True, exist_ok=True)
+    contained_path(releases, root)
+    target = releases / f"{tag}-{uuid.uuid4().hex}"
     downloads = root / "downloads" / tag
+    downloads.mkdir(parents=True, exist_ok=True)
+    contained_path(downloads, root)
     paths = []
     digests = {}
-    for asset in assets:
-        expected = _release_digest(asset, repo, tag)
-        downloaded = downloads / asset
-        if not downloaded.exists() or _sha256(downloaded) != expected:
-            _download(f"https://github.com/{repo}/releases/download/{tag}/{asset}", downloaded)
-        actual = _sha256(downloaded)
-        if actual != expected:
-            raise RuntimeError(f"checksum mismatch for {asset}: expected {expected}, got {actual}")
-        target.mkdir(parents=True, exist_ok=True)
-        installed = target / asset.split("-", 1)[0]
-        shutil.copyfile(downloaded, installed)
-        installed.chmod(0o755)
-        paths.append(str(installed.resolve()))
-        digests[asset] = actual
-    return paths[0], paths[1], {"provider": repo, "tag": tag, "sha256": digests}
+    with tempfile.TemporaryDirectory(prefix=".ffmpeg-", dir=releases) as temp_raw:
+        temp = Path(temp_raw)
+        for asset in assets:
+            expected = _release_digest(asset, repo, tag)
+            downloaded = downloads / asset
+            if downloaded.is_symlink() or not downloaded.is_file() or _sha256(downloaded) != expected:
+                _download(f"https://github.com/{repo}/releases/download/{tag}/{asset}", downloaded)
+            contained_path(downloaded, downloads)
+            installed = temp / asset.split("-", 1)[0]
+            shutil.copyfile(downloaded, installed)
+            actual = _sha256(installed)
+            if actual != expected:
+                raise RuntimeError(f"checksum mismatch for {asset}: expected {expected}, got {actual}")
+            installed.chmod(0o755)
+            paths.append(str(target / installed.name))
+            digests[asset] = actual
+        temp.replace(target)
+    return paths[0], paths[1], {"provider": repo, "tag": tag, "sha256": digests, "release": str(target)}
 
 
 def _install_macos(root: Path) -> tuple[str, str, dict]:
     return _install_static(root, "Darwin")
 
 
-def probe_system_media_tools() -> dict:
+def probe_system_media_tools(excluded_root: Path | None = None) -> dict:
     """Return system media paths only after both executables pass probes."""
     paths = {"ffmpeg": shutil.which("ffmpeg"), "ffprobe": shutil.which("ffprobe")}
     result = {"ok": False, "installed": False, "source": "system", "probes": {}}
-    if not all(paths.values()):
+    if not all(path and Path(path).is_absolute() and (
+        excluded_root is None or excluded_root.resolve() not in Path(path).resolve().parents
+    ) for path in paths.values()):
         result["error"] = "ffmpeg and ffprobe were not both found on PATH"
         return result
     probes = {name: _probe(path) for name, path in paths.items()}
@@ -258,16 +217,15 @@ def ensure_media_tools(state_dir: Path) -> dict:
     Every bundle lives under machine state, never a system directory, and both
     executables must pass a real version probe before use.
     """
-    state_dir = Path(state_dir)
-    system_tools = probe_system_media_tools()
+    state_dir = Path(state_dir).absolute()
+    root = state_dir / "toolchain/ffmpeg"
+    system_tools = probe_system_media_tools(root)
     if system_tools["ok"]:
         return system_tools
 
-    root = state_dir / "toolchain/ffmpeg"
     manifest_path = root / "manifest.json"
     try:
-        prior = json.loads(manifest_path.read_text(encoding="utf-8"))
-        paths = prior["paths"]
+        paths = {name: str(path) for name, path in _managed_media_paths(state_dir).items()}
         probes = {name: _probe(paths[name]) for name in ("ffmpeg", "ffprobe")}
         if all(item["ok"] for item in probes.values()):
             _prepend(Path(paths["ffmpeg"]).parent)
@@ -275,11 +233,15 @@ def ensure_media_tools(state_dir: Path) -> dict:
                 "ok": True, "installed": False, "reused": True, "source": "managed",
                 **paths, "probes": probes, "manifest": str(manifest_path),
             }
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError):
         pass
 
     result = {"ok": False, "installed": False, "source": "managed", "error": None}
     try:
+        state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        private_state_directory(state_dir)
+        root.mkdir(parents=True, exist_ok=True)
+        contained_path(root, state_dir)
         existed = manifest_path.exists()
         asset = _btbn_asset()
         if asset:
@@ -294,21 +256,27 @@ def ensure_media_tools(state_dir: Path) -> dict:
         else:
             raise RuntimeError(f"no managed ffmpeg distribution for {platform.system()}/{platform.machine()}")
         paths = {"ffmpeg": str(Path(ffmpeg).resolve()), "ffprobe": str(Path(ffprobe).resolve())}
+        release = Path(provenance["release"])
+        files_sha256 = release_hashes(release)
+        _check_media_executables(paths, release)
         probes = {name: _probe(path) for name, path in paths.items()}
         if not all(item["ok"] for item in probes.values()):
             raise RuntimeError(f"managed media tools failed version probes: {probes}")
-        _prepend(Path(paths["ffmpeg"]).parent)
+        if release_hashes(release) != files_sha256:
+            raise RuntimeError("Managed FFmpeg release files changed during validation")
         manifest = {
-            "schema_version": 1,
+            "schema_version": 2,
             "source": "BtbN/FFmpeg-Builds" if asset else "eugeneware/ffmpeg-static",
             "provenance": provenance,
             "installed_at": time.time(),
             "paths": paths,
+            "release": str(release),
+            "files_sha256": files_sha256,
             "sha256": {name: _sha256(Path(path)) for name, path in paths.items()},
             "probes": probes,
         }
-        root.mkdir(parents=True, exist_ok=True)
-        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        write_manifest(manifest_path, manifest)
+        _prepend(Path(paths["ffmpeg"]).parent)
         result.update({
             "ok": True, "installed": not existed, **paths,
             "probes": probes, "manifest": str(manifest_path),
@@ -318,54 +286,43 @@ def ensure_media_tools(state_dir: Path) -> dict:
     return result
 
 
+def _check_media_executables(paths: dict, release: Path) -> dict[str, Path]:
+    suffix = ".exe" if os.name == "nt" else ""
+    binaries = {}
+    for name in ("ffmpeg", "ffprobe"):
+        binary = contained_path(Path(paths[name]), release)
+        if binary.name != name + suffix or not binary.is_file() or not os.access(binary, os.X_OK):
+            raise ValueError(f"Verified release is missing its {name} executable")
+        binaries[name] = binary
+    if binaries["ffmpeg"].parent != binaries["ffprobe"].parent:
+        raise ValueError("Verified FFmpeg and FFprobe must share an executable directory")
+    return binaries
+
+
+def _managed_media_paths(state_dir: Path) -> dict[str, Path]:
+    state_dir = private_state_directory(state_dir)
+    tool_root = contained_path(state_dir / "toolchain/ffmpeg", state_dir)
+    manifest_path = contained_path(tool_root / "manifest.json", tool_root)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict) or manifest.get("schema_version") != 2:
+        raise ValueError("Managed FFmpeg needs a verified installation manifest")
+    release = verified_release(tool_root, Path(manifest["release"]), manifest["files_sha256"])
+    return _check_media_executables(manifest["paths"], release)
+
+
 def _validated_job_media_paths(environment: dict, job_root: Path) -> dict[str, Path]:
     """Return only hash-verified binaries from a private machine-state cache."""
-    job_root = Path(job_root).resolve(strict=False)
-    init_path = job_root / "plans/init_state.json"
+    state_dir = job_machine_state(job_root)
+    if state_dir is None:
+        return {}
     try:
-        init_state = json.loads(init_path.read_text(encoding="utf-8"))
-        recorded_state = Path(init_state["machine_state_dir"]).expanduser()
-        if not recorded_state.is_absolute() or recorded_state.is_symlink():
+        validated = _managed_media_paths(state_dir)
+        configured = environment.get("tools", {})
+        if not all(Path(configured[name]) == binary for name, binary in validated.items()):
             return {}
-        state_dir = recorded_state.resolve(strict=True)
-        if state_dir == job_root or job_root in state_dir.parents:
-            return {}
-        state_info = state_dir.stat()
-        if not stat.S_ISDIR(state_info.st_mode):
-            return {}
-        if hasattr(os, "getuid") and state_info.st_uid != os.getuid():
-            return {}
-        if os.name != "nt" and state_info.st_mode & 0o077:
-            return {}
-        tool_root = state_dir / "toolchain/ffmpeg"
-        manifest_path = tool_root / "manifest.json"
-        if tool_root.is_symlink() or manifest_path.is_symlink():
-            return {}
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        configured = environment.get("tools") or {}
-        paths = manifest["paths"]
-        digests = manifest["sha256"]
+        return validated
     except (OSError, ValueError, TypeError, KeyError):
         return {}
-
-    validated: dict[str, Path] = {}
-    for name in ("ffmpeg", "ffprobe"):
-        try:
-            raw = Path(paths[name])
-            if not raw.is_absolute() or raw.is_symlink():
-                return {}
-            binary = raw.resolve(strict=True)
-            if tool_root.resolve() not in binary.parents or not binary.is_file() or not os.access(binary, os.X_OK):
-                return {}
-            if Path(configured[name]).resolve(strict=True) != binary:
-                return {}
-            expected = str(digests[name]).lower()
-            if not re.fullmatch(r"[0-9a-f]{64}", expected) or _sha256(binary) != expected:
-                return {}
-            validated[name] = binary
-        except (OSError, TypeError, KeyError):
-            return {}
-    return validated
 
 
 def restore_media_path(environment: dict, job_root: Path | None = None) -> None:
