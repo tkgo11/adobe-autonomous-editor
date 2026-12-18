@@ -604,3 +604,118 @@ test("a transition is verified only after a new item spans the intended boundary
   assert.equal(passed.ok, true);
   assert.equal(passed.result.verification, "new_transition_span");
 });
+
+function captionSequence(tracks) {
+  return sequenceWith({
+    getCaptionTrackCount: async () => tracks.length,
+    getCaptionTrack: async index => tracks[index]
+  });
+}
+
+test("caption tracks are listed read-only and unavailable hosts report no support", async () => {
+  const tracks = [
+    { id: 21, name: "Captions 1", muted: false, isMuted: async () => false },
+    { id: 22, name: "Captions 2", muted: true, isMuted: async () => true }
+  ];
+  const project = captionSequence(tracks);
+  const listed = await loadBridge({}, project)("listCaptionTracks", { projectGuid, sequenceGuid });
+  assert.equal(listed.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(listed.result)), { supported: true, tracks: [
+    { index: 0, id: 21, name: "Captions 1", muted: false },
+    { index: 1, id: 22, name: "Captions 2", muted: true }
+  ] });
+  const old = await loadBridge({}, sequenceWith({}))("listCaptionTracks", { projectGuid, sequenceGuid });
+  assert.equal(old.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(old.result)), { supported: false, tracks: [] });
+});
+
+test("caption track mute requires a confirmed change and postcondition readback", async () => {
+  let reject = false, stale = false;
+  const track = {
+    id: 21, name: "Captions 1", muted: false,
+    isMuted: async () => stale ? false : track.muted,
+    setMute: async value => { if (reject) return false; track.muted = value; return true; }
+  };
+  const project = captionSequence([track]);
+  const args = { projectGuid, sequenceGuid, trackIndex: 0, muted: true };
+  reject = true;
+  const refused = await loadBridge({}, project)("setCaptionTrackMute", args);
+  assert.equal(refused.ok, false);
+  assert.equal(track.muted, false);
+  reject = false;
+  stale = true;
+  const unverified = await loadBridge({}, project)("setCaptionTrackMute", args);
+  assert.equal(unverified.ok, false);
+  assert.match(unverified.error, /postcondition/i);
+  stale = false;
+  track.muted = false;
+  const passed = await loadBridge({}, project)("setCaptionTrackMute", args);
+  assert.equal(passed.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(passed.result)), { index: 0, muted: true });
+  const outOfRange = await loadBridge({}, project)("setCaptionTrackMute", { ...args, trackIndex: 3 });
+  assert.equal(outOfRange.ok, false);
+  assert.match(outOfRange.error, /not found/i);
+});
+
+test("caption track rename commits a native action and rejects empty names", async () => {
+  const track = {
+    id: 21, name: "Captions 1",
+    createSetNameAction: name => () => { track.name = name; }
+  };
+  const project = captionSequence([track]);
+  const empty = await loadBridge({}, project)("renameCaptionTrack", { projectGuid, sequenceGuid, trackIndex: 0, name: "  " });
+  assert.equal(empty.ok, false);
+  assert.equal(track.name, "Captions 1");
+  const passed = await loadBridge({}, project)("renameCaptionTrack", { projectGuid, sequenceGuid, trackIndex: 0, name: "한국어 자막" });
+  assert.equal(passed.ok, true);
+  assert.equal(track.name, "한국어 자막");
+  const unchanged = {
+    id: 21, name: "Captions 1", createSetNameAction: () => () => {}
+  };
+  const stale = await loadBridge({}, captionSequence([unchanged]))("renameCaptionTrack", {
+    projectGuid, sequenceGuid, trackIndex: 0, name: "Edited"
+  });
+  assert.equal(stale.ok, false);
+  assert.match(stale.error, /postcondition/i);
+});
+
+test("encoder status reports availability without requiring an installed encoder", async () => {
+  const old = await loadBridge({}, sequenceWith({}))("encoderStatus", {});
+  assert.equal(old.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(old.result)), { available: false, ameInstalled: false });
+  const manager = { isAMEInstalled: true, exportSequence: async () => true, startBatchEncode: async () => true, launchEncoder: async () => true };
+  const current = await loadBridge({ EncoderManager: { getManager: () => manager } }, sequenceWith({}))("encoderStatus", {});
+  assert.equal(current.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(current.result)), { available: true, ameInstalled: true, supportsQueue: true, supportsBatchStart: true, supportsLaunch: true });
+});
+
+test("encoder launch and batch start are confirmed and scoped to an inspected target", async () => {
+  let launchResult = true, startResult = true, installed = true;
+  const manager = {
+    isAMEInstalled: installed, launchEncoder: async () => launchResult, startBatchEncode: async () => startResult
+  };
+  const run = loadBridge({ EncoderManager: { getManager: () => manager } }, sequenceWith({}));
+  const args = { projectGuid, sequenceGuid };
+  const unscoped = await run("startEncoderBatch", { projectGuid });
+  assert.equal(unscoped.ok, false);
+  assert.match(unscoped.error, /sequenceGuid/);
+  launchResult = false;
+  const launchFailed = await run("launchEncoder", args);
+  assert.equal(launchFailed.ok, false);
+  launchResult = true;
+  const launched = await run("launchEncoder", args);
+  assert.equal(launched.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(launched.result)), { launched: true, ameInstalled: true });
+  startResult = false;
+  const startFailed = await run("startEncoderBatch", args);
+  assert.equal(startFailed.ok, false);
+  startResult = true;
+  installed = false;
+  manager.isAMEInstalled = false;
+  const missing = await run("startEncoderBatch", args);
+  assert.equal(missing.ok, false);
+  assert.match(missing.error, /unavailable/i);
+  const launchedOnly = await loadBridge({}, sequenceWith({}))("launchEncoder", args);
+  assert.equal(launchedOnly.ok, false);
+  assert.match(launchedOnly.error, /EncoderManager/);
+});

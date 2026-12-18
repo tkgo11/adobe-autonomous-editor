@@ -4,10 +4,10 @@
   "counts": {
     "baseline_premiere_handler_declarations": 52,
     "baseline_ae_case_declarations": 51,
-    "premiere_handler_declarations": 57,
+    "premiere_handler_declarations": 63,
     "ae_case_declarations": 58,
     "known_gap_groups": 14,
-    "offline_runtime_contracts": 7
+    "offline_runtime_contracts": 8
   },
   "scope": "Tracked native declarations and known gap groups; user feature universe is still unbounded by host evidence",
   "advertised_external_catalog": "docs/audit/crafting-advertised-capabilities.json",
@@ -1038,6 +1038,61 @@
       ]
     },
     {
+      "id": "premiere.uxp.encoderStatus",
+      "version": 1,
+      "application": "Premiere Pro",
+      "category": "host",
+      "name": "encoderStatus",
+      "introduced_since_baseline": true,
+      "supported_application_versions": {
+        "minimum_host": "25.6.0",
+        "per_operation_certified": []
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "premiere.uxp"
+      ],
+      "permissions": [
+        "local_authorized_adobe_host"
+      ],
+      "native_api_references": [
+        "https://developer.adobe.com/premiere-pro/uxp/ppro-reference/"
+      ],
+      "alternative_execution_methods": [
+        "desktop_accessibility",
+        "adobe_scripting_where_available"
+      ],
+      "implementation_references": [
+        "templates/premiere-uxp/index.js#encoderStatus"
+      ],
+      "input_schema": {
+        "envelope_reference": "schemas/execution_plan.schema.json",
+        "known_required_fields": {}
+      },
+      "output_schema": {
+        "type": "object",
+        "operation_specific_schema_available": false
+      },
+      "preconditions": [
+        "compatible_host"
+      ],
+      "expected_state_changes": [],
+      "verification_strategy": "Inspect typed native output",
+      "recovery_strategy": "Retry read after connection restored",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_BUT_HOST_PENDING",
+      "verification_status": "NOT_RUN",
+      "evidence": [
+        "Source declaration in templates/premiere-uxp/index.js"
+      ],
+      "remaining_limitations": [
+        "Host scenario and full operation-specific input/output contracts are pending"
+      ]
+    },
+    {
       "id": "premiere.uxp.exportFrame",
       "version": 1,
       "application": "Premiere Pro",
@@ -1754,6 +1809,65 @@
       ]
     },
     {
+      "id": "premiere.uxp.launchEncoder",
+      "version": 1,
+      "application": "Premiere Pro",
+      "category": "host",
+      "name": "launchEncoder",
+      "introduced_since_baseline": true,
+      "supported_application_versions": {
+        "minimum_host": "25.6.0",
+        "per_operation_certified": []
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "premiere.uxp"
+      ],
+      "permissions": [
+        "local_authorized_adobe_host",
+        "project_access"
+      ],
+      "native_api_references": [
+        "https://developer.adobe.com/premiere-pro/uxp/ppro-reference/"
+      ],
+      "alternative_execution_methods": [
+        "desktop_accessibility",
+        "adobe_scripting_where_available"
+      ],
+      "implementation_references": [
+        "templates/premiere-uxp/index.js#launchEncoder"
+      ],
+      "input_schema": {
+        "envelope_reference": "schemas/execution_plan.schema.json",
+        "known_required_fields": {}
+      },
+      "output_schema": {
+        "type": "object",
+        "operation_specific_schema_available": false
+      },
+      "preconditions": [
+        "compatible_host",
+        "authorized_target"
+      ],
+      "expected_state_changes": [
+        "Verify operation-specific effects of launchEncoder in native state"
+      ],
+      "verification_strategy": "Independent state readback or artifact assertions",
+      "recovery_strategy": "Reconcile native state before any retry",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_BUT_HOST_PENDING",
+      "verification_status": "NOT_RUN",
+      "evidence": [
+        "Source declaration in templates/premiere-uxp/index.js"
+      ],
+      "remaining_limitations": [
+        "Host scenario and full operation-specific input/output contracts are pending"
+      ]
+    },
+    {
       "id": "premiere.uxp.listAudioEffects",
       "version": 1,
       "application": "Premiere Pro",
@@ -1783,6 +1897,61 @@
       ],
       "implementation_references": [
         "templates/premiere-uxp/index.js#listAudioEffects"
+      ],
+      "input_schema": {
+        "envelope_reference": "schemas/execution_plan.schema.json",
+        "known_required_fields": {}
+      },
+      "output_schema": {
+        "type": "object",
+        "operation_specific_schema_available": false
+      },
+      "preconditions": [
+        "compatible_host"
+      ],
+      "expected_state_changes": [],
+      "verification_strategy": "Inspect typed native output",
+      "recovery_strategy": "Retry read after connection restored",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_BUT_HOST_PENDING",
+      "verification_status": "NOT_RUN",
+      "evidence": [
+        "Source declaration in templates/premiere-uxp/index.js"
+      ],
+      "remaining_limitations": [
+        "Host scenario and full operation-specific input/output contracts are pending"
+      ]
+    },
+    {
+      "id": "premiere.uxp.listCaptionTracks",
+      "version": 1,
+      "application": "Premiere Pro",
+      "category": "editing",
+      "name": "listCaptionTracks",
+      "introduced_since_baseline": true,
+      "supported_application_versions": {
+        "minimum_host": "25.6.0",
+        "per_operation_certified": []
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "premiere.uxp"
+      ],
+      "permissions": [
+        "local_authorized_adobe_host"
+      ],
+      "native_api_references": [
+        "https://developer.adobe.com/premiere-pro/uxp/ppro-reference/"
+      ],
+      "alternative_execution_methods": [
+        "desktop_accessibility",
+        "adobe_scripting_where_available"
+      ],
+      "implementation_references": [
+        "templates/premiere-uxp/index.js#listCaptionTracks"
       ],
       "input_schema": {
         "envelope_reference": "schemas/execution_plan.schema.json",
@@ -2557,6 +2726,68 @@
       ]
     },
     {
+      "id": "premiere.uxp.renameCaptionTrack",
+      "version": 1,
+      "application": "Premiere Pro",
+      "category": "editing",
+      "name": "renameCaptionTrack",
+      "introduced_since_baseline": true,
+      "supported_application_versions": {
+        "minimum_host": "25.6.0",
+        "per_operation_certified": []
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "premiere.uxp"
+      ],
+      "permissions": [
+        "local_authorized_adobe_host",
+        "project_access"
+      ],
+      "native_api_references": [
+        "https://developer.adobe.com/premiere-pro/uxp/ppro-reference/"
+      ],
+      "alternative_execution_methods": [
+        "desktop_accessibility",
+        "adobe_scripting_where_available"
+      ],
+      "implementation_references": [
+        "templates/premiere-uxp/index.js#renameCaptionTrack"
+      ],
+      "input_schema": {
+        "envelope_reference": "schemas/execution_plan.schema.json",
+        "known_required_fields": {
+          "trackIndex": "index",
+          "name": "text"
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "operation_specific_schema_available": false
+      },
+      "preconditions": [
+        "compatible_host",
+        "authorized_target"
+      ],
+      "expected_state_changes": [
+        "Verify operation-specific effects of renameCaptionTrack in native state"
+      ],
+      "verification_strategy": "Independent state readback or artifact assertions",
+      "recovery_strategy": "Reconcile native state before any retry",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_BUT_HOST_PENDING",
+      "verification_status": "NOT_RUN",
+      "evidence": [
+        "Source declaration in templates/premiere-uxp/index.js"
+      ],
+      "remaining_limitations": [
+        "Host scenario and full operation-specific input/output contracts are pending"
+      ]
+    },
+    {
       "id": "premiere.uxp.renameProjectItem",
       "version": 1,
       "application": "Premiere Pro",
@@ -2846,6 +3077,68 @@
       ],
       "expected_state_changes": [
         "Verify operation-specific effects of setActiveSequence in native state"
+      ],
+      "verification_strategy": "Independent state readback or artifact assertions",
+      "recovery_strategy": "Reconcile native state before any retry",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_BUT_HOST_PENDING",
+      "verification_status": "NOT_RUN",
+      "evidence": [
+        "Source declaration in templates/premiere-uxp/index.js"
+      ],
+      "remaining_limitations": [
+        "Host scenario and full operation-specific input/output contracts are pending"
+      ]
+    },
+    {
+      "id": "premiere.uxp.setCaptionTrackMute",
+      "version": 1,
+      "application": "Premiere Pro",
+      "category": "editing",
+      "name": "setCaptionTrackMute",
+      "introduced_since_baseline": true,
+      "supported_application_versions": {
+        "minimum_host": "25.6.0",
+        "per_operation_certified": []
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "premiere.uxp"
+      ],
+      "permissions": [
+        "local_authorized_adobe_host",
+        "project_access"
+      ],
+      "native_api_references": [
+        "https://developer.adobe.com/premiere-pro/uxp/ppro-reference/"
+      ],
+      "alternative_execution_methods": [
+        "desktop_accessibility",
+        "adobe_scripting_where_available"
+      ],
+      "implementation_references": [
+        "templates/premiere-uxp/index.js#setCaptionTrackMute"
+      ],
+      "input_schema": {
+        "envelope_reference": "schemas/execution_plan.schema.json",
+        "known_required_fields": {
+          "trackIndex": "index",
+          "muted": "bool"
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "operation_specific_schema_available": false
+      },
+      "preconditions": [
+        "compatible_host",
+        "authorized_target"
+      ],
+      "expected_state_changes": [
+        "Verify operation-specific effects of setCaptionTrackMute in native state"
       ],
       "verification_strategy": "Independent state readback or artifact assertions",
       "recovery_strategy": "Reconcile native state before any retry",
@@ -3274,6 +3567,65 @@
       ],
       "expected_state_changes": [
         "Verify operation-specific effects of setTrackMute in native state"
+      ],
+      "verification_strategy": "Independent state readback or artifact assertions",
+      "recovery_strategy": "Reconcile native state before any retry",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_BUT_HOST_PENDING",
+      "verification_status": "NOT_RUN",
+      "evidence": [
+        "Source declaration in templates/premiere-uxp/index.js"
+      ],
+      "remaining_limitations": [
+        "Host scenario and full operation-specific input/output contracts are pending"
+      ]
+    },
+    {
+      "id": "premiere.uxp.startEncoderBatch",
+      "version": 1,
+      "application": "Premiere Pro",
+      "category": "host",
+      "name": "startEncoderBatch",
+      "introduced_since_baseline": true,
+      "supported_application_versions": {
+        "minimum_host": "25.6.0",
+        "per_operation_certified": []
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "premiere.uxp"
+      ],
+      "permissions": [
+        "local_authorized_adobe_host",
+        "project_access"
+      ],
+      "native_api_references": [
+        "https://developer.adobe.com/premiere-pro/uxp/ppro-reference/"
+      ],
+      "alternative_execution_methods": [
+        "desktop_accessibility",
+        "adobe_scripting_where_available"
+      ],
+      "implementation_references": [
+        "templates/premiere-uxp/index.js#startEncoderBatch"
+      ],
+      "input_schema": {
+        "envelope_reference": "schemas/execution_plan.schema.json",
+        "known_required_fields": {}
+      },
+      "output_schema": {
+        "type": "object",
+        "operation_specific_schema_available": false
+      },
+      "preconditions": [
+        "compatible_host",
+        "authorized_target"
+      ],
+      "expected_state_changes": [
+        "Verify operation-specific effects of startEncoderBatch in native state"
       ],
       "verification_strategy": "Independent state readback or artifact assertions",
       "recovery_strategy": "Reconcile native state before any retry",
@@ -7133,6 +7485,64 @@
       "verification_status": "PASS_OFFLINE",
       "evidence": [
         "tests/test_produce_single_camera.py",
+        "docs/audit/final-review.md"
+      ],
+      "remaining_limitations": [
+        "Evidence is scoped to the named regression or production scenario"
+      ]
+    },
+    {
+      "id": "filmcraft.workflow.multi-cut",
+      "version": 1,
+      "application": "FilmCraft",
+      "category": "workflow",
+      "name": "Multi-segment linked cut list with dissolves and validated render",
+      "supported_application_versions": {
+        "tested": [
+          "FilmCraft 0.21.1"
+        ]
+      },
+      "operating_systems": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Python runtime"
+      ],
+      "permissions": [
+        "authorized local job and source access"
+      ],
+      "native_api_references": [
+        "docs/audit/capability-discovery.md"
+      ],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/produce_multicut.py"
+      ],
+      "input_schema": {
+        "contract_reference": "runtime/produce_multicut.py"
+      },
+      "output_schema": {
+        "type": "object",
+        "contract_reference": "tests/test_produce_multicut.py"
+      },
+      "preconditions": [
+        "compatible runtime dependencies",
+        "explicitly authorized inputs"
+      ],
+      "expected_state_changes": [
+        "Reopen editable project and verify every segment range, transition and decoded deliverable"
+      ],
+      "verification_strategy": "Reopen editable project and verify every segment range, transition and decoded deliverable",
+      "recovery_strategy": "Check preserved evidence and reconcile partial execution before retry",
+      "test_references": [
+        "tests/test_produce_multicut.py"
+      ],
+      "implementation_status": "IMPLEMENTED_AND_OFFLINE_VERIFIED",
+      "verification_status": "PASS_OFFLINE",
+      "evidence": [
+        "tests/test_produce_multicut.py",
         "docs/audit/final-review.md"
       ],
       "remaining_limitations": [

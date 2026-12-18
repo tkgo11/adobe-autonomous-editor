@@ -130,6 +130,8 @@ def runtime_entries():
          "runtime/mcp_server.py", "tests/test_mcp_server.py", "Negotiate and call tools over real stdio and Streamable HTTP"),
         ("filmcraft.workflow.single-camera", "FilmCraft", "workflow", "Linked single-camera cut and validated render",
          "runtime/produce_single_camera.py", "tests/test_produce_single_camera.py", "Reopen editable project and verify timeline and decode deliverable"),
+        ("filmcraft.workflow.multi-cut", "FilmCraft", "workflow", "Multi-segment linked cut list with dissolves and validated render",
+         "runtime/produce_multicut.py", "tests/test_produce_multicut.py", "Reopen editable project and verify every segment range, transition and decoded deliverable"),
     ]
     entries = []
     for capability_id, app, group, name, implementation, test, verification in verified:

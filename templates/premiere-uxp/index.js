@@ -298,6 +298,27 @@ async function binItemIds(bin) {
   return new Set(await Promise.all((await bin.getItems()).map(itemId)));
 }
 
+async function captionTrackAt(sequence, index) {
+  if (!Number.isInteger(index) || index < 0) throw new Error("Caption track index must be a nonnegative integer");
+  if (typeof sequence.getCaptionTrackCount !== "function" || typeof sequence.getCaptionTrack !== "function") {
+    throw new Error("Caption track API is unavailable on this Premiere version");
+  }
+  const count = await sequence.getCaptionTrackCount();
+  if (index >= count) throw new Error(`Caption track not found: ${index}`);
+  const track = await sequence.getCaptionTrack(index);
+  if (!track) throw new Error(`Caption track not found: ${index}`);
+  return track;
+}
+
+function encoderManager() {
+  if (!ppro.EncoderManager || typeof ppro.EncoderManager.getManager !== "function") {
+    throw new Error("Premiere EncoderManager API is unavailable on this version");
+  }
+  const manager = ppro.EncoderManager.getManager();
+  if (!manager) throw new Error("Adobe Media Encoder manager is unavailable");
+  return manager;
+}
+
 async function transcriptJSON(clip) {
   const json = await ppro.Transcript.exportToJSON(clip);
   if (typeof json !== "string" || !json.length) throw new Error("Transcript JSON is unavailable");
@@ -749,6 +770,42 @@ const handlers = {
     transact(p, tr.createSetNameAction(String(args.name)), "Rename track"); return { ok: true, name: tr.name };
   },
 
+  async listCaptionTracks(args) {
+    const p = await activeProject(args); const s = await sequenceByGuid(p, args.sequenceGuid);
+    if (typeof s.getCaptionTrackCount !== "function" || typeof s.getCaptionTrack !== "function") {
+      return { supported: false, tracks: [] };
+    }
+    const tracks = [];
+    const count = await s.getCaptionTrackCount();
+    for (let index = 0; index < count; index++) {
+      const tr = await s.getCaptionTrack(index);
+      tracks.push({ index, id: tr.id, name: tr.name, muted: await tr.isMuted() });
+    }
+    return { supported: true, tracks };
+  },
+
+  async setCaptionTrackMute(args) {
+    const p = await activeProject(args); const s = await sequenceByGuid(p, args.sequenceGuid);
+    if (typeof args.muted !== "boolean") throw new Error("Caption track mute requires a boolean state");
+    const tr = await captionTrackAt(s, args.trackIndex);
+    if (typeof tr.setMute !== "function") throw new Error("Caption track mute API is unavailable");
+    requireHostTrue(await tr.setMute(args.muted), "Set caption track mute state");
+    const readback = await captionTrackAt(s, args.trackIndex);
+    verify((await readback.isMuted()) === args.muted, "caption track mute state");
+    return { index: args.trackIndex, muted: args.muted };
+  },
+
+  async renameCaptionTrack(args) {
+    const p = await activeProject(args); const s = await sequenceByGuid(p, args.sequenceGuid);
+    if (typeof args.name !== "string" || !args.name.trim()) throw new Error("Caption track name must be nonempty text");
+    const tr = await captionTrackAt(s, args.trackIndex);
+    if (typeof tr.createSetNameAction !== "function") throw new Error("Caption track rename API is unavailable");
+    transact(p, tr.createSetNameAction(args.name), "Rename caption track");
+    const readback = await captionTrackAt(s, args.trackIndex);
+    verify(readback.name === args.name, "caption track name");
+    return { ok: true, index: args.trackIndex, name: readback.name };
+  },
+
   async listTimeline(args) {
     const p = await activeProject(args); const s = await sequenceByGuid(p, args.sequenceGuid);
     const videos = [], audios = [];
@@ -1117,6 +1174,37 @@ const handlers = {
     };
   },
 
+  async encoderStatus() {
+    if (!ppro.EncoderManager || typeof ppro.EncoderManager.getManager !== "function") {
+      return { available: false, ameInstalled: false };
+    }
+    const em = ppro.EncoderManager.getManager();
+    if (!em) return { available: false, ameInstalled: false };
+    return {
+      available: true, ameInstalled: em.isAMEInstalled === true,
+      supportsQueue: typeof em.exportSequence === "function",
+      supportsBatchStart: typeof em.startBatchEncode === "function",
+      supportsLaunch: typeof em.launchEncoder === "function"
+    };
+  },
+
+  async launchEncoder(args) {
+    const p = await activeProject(args); await sequenceByGuid(p, args.sequenceGuid);
+    const em = encoderManager();
+    if (typeof em.launchEncoder !== "function") throw new Error("Encoder launch API is unavailable on this version");
+    requireHostTrue(await em.launchEncoder(), "Launch Adobe Media Encoder");
+    return { launched: true, ameInstalled: em.isAMEInstalled === true };
+  },
+
+  async startEncoderBatch(args) {
+    const p = await activeProject(args); await sequenceByGuid(p, args.sequenceGuid);
+    const em = encoderManager();
+    if (em.isAMEInstalled !== true) throw new Error("Adobe Media Encoder is unavailable");
+    if (typeof em.startBatchEncode !== "function") throw new Error("Encoder batch start API is unavailable on this version");
+    requireHostTrue(await em.startBatchEncode(), "Start Adobe Media Encoder batch");
+    return { started: true, ameInstalled: true };
+  },
+
   async exportTimelineInterchange(args) {
     const p = await activeProject(args); const s = await sequenceByGuid(p, args.sequenceGuid);
     if (!ppro.ProjectConverter) throw new Error("ProjectConverter unavailable on this Premiere version");
@@ -1138,8 +1226,10 @@ const projectMutations = new Set([
 ]);
 const sequenceMutations = new Set([
   "openSequence", "setActiveSequence", "deleteSequence", "closeSequence", "setSequenceQuality", "renameTrack", "duplicateSequence",
+  "setCaptionTrackMute", "renameCaptionTrack",
   "insertProjectItem", "editTrackItem", "duplicateTrackItem", "removeTrackItems", "setTrackMute", "addMarker", "setSequenceRange", "setPlayhead", "addEffect",
-  "setEffectParam", "addVideoTransition", "insertMogrt", "exportFrame", "exportSequence", "exportTimelineInterchange"
+  "setEffectParam", "addVideoTransition", "insertMogrt", "exportFrame", "exportSequence", "exportTimelineInterchange",
+  "launchEncoder", "startEncoderBatch"
 ]);
 const clipMutations = new Set(["editTrackItem", "duplicateTrackItem", "addEffect", "setEffectParam", "addVideoTransition"]);
 

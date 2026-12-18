@@ -9,7 +9,8 @@ import re
 PREMIERE_READS = frozenset({
     "ping", "hostInfo", "capabilities", "projectState", "getProjectState",
     "listProjectItems", "exportTranscript", "transcriptionLanguages", "getSequenceSettings",
-    "listTimeline", "listMarkers", "listVideoEffects", "listAudioEffects", "listVideoTransitions", "getComponents",
+    "listTimeline", "listCaptionTracks", "listMarkers", "listVideoEffects", "listAudioEffects", "listVideoTransitions",
+    "getComponents", "encoderStatus",
 })
 AFTER_EFFECTS_READS = frozenset({"projectInfo", "inspectComp", "inspectProperty", "listEffects", "listFonts", "inspectRenderQueue"})
 EVIDENCE_ENGINES = frozenset({"analysis", "transcribe", "qc", "review"})
@@ -48,6 +49,10 @@ OPERATION_FIELDS = {
     "duplicateTrackItem": {"timeOffsetSeconds": "time"},
     "removeTrackItems": {},
     "setTrackMute": {"trackIndex": "index", "muted": "bool"},
+    "setCaptionTrackMute": {"trackIndex": "index", "muted": "bool"},
+    "renameCaptionTrack": {"trackIndex": "index", "name": "text"},
+    "launchEncoder": {},
+    "startEncoderBatch": {},
     "addMarker": {"startSeconds": "time"},
     "setSequenceRange": {},
     "setPlayhead": {"seconds": "time"},
@@ -63,6 +68,7 @@ OPERATION_FIELDS = {
 PREMIERE_SEQUENCE_MUTATIONS = frozenset({
     "openSequence", "setActiveSequence", "deleteSequence", "closeSequence", "duplicateSequence",
     "setSequenceQuality", "renameTrack", "insertProjectItem", "editTrackItem", "duplicateTrackItem", "removeTrackItems", "setTrackMute",
+    "setCaptionTrackMute", "renameCaptionTrack", "launchEncoder", "startEncoderBatch",
     "addMarker", "setSequenceRange", "setPlayhead", "addEffect", "setEffectParam", "addVideoTransition",
     "insertMogrt", "exportFrame", "exportSequence", "exportTimelineInterchange",
 })

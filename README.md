@@ -114,6 +114,7 @@ The Premiere bridge and controller authenticate with a machine-local random secr
 - audio/video track mute;
 - sequence in/out and playhead;
 - sequence markers;
+- caption track listing, mute and rename where the host exposes caption tracks;
 - video/audio effect discovery and application;
 - component/effect parameter inspection;
 - static parameter values and keyframes;
@@ -121,7 +122,7 @@ The Premiere bridge and controller authenticate with a machine-local random secr
 - MOGRT insertion;
 - After Effects comp import/Dynamic Link entry points exposed by Premiere;
 - frame export;
-- Premiere/AME sequence export;
+- Premiere/AME sequence export, encoder availability status, AME launch and batch start;
 - OTIO/FCPXML/AAF export where the installed Premiere version exposes it.
 
 Missing host API functionality is a **routing signal**: the skill drops to UI Automation/vision rather than declaring the UI feature impossible.
@@ -302,6 +303,8 @@ Composable overlays:
 - `runtime/desktop_driver.py` — Windows UIA and macOS Accessibility/UI fallback.
 - `runtime/execute_plan.py` — mixed-engine execution plan runner.
 - `runtime/review_packet.py` — multimodal QC evidence generator.
+- `runtime/produce_single_camera.py` — verified single-camera FilmCraft cut production.
+- `runtime/produce_multicut.py` — edit-spec driven multi-segment FilmCraft cut production with dissolves.
 - `runtime/supervisor.py` — bounded broker/Premiere crash-recovery supervisor.
 - `tests/selftest.py` — offline package/static self-test.
 

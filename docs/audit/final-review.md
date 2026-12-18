@@ -40,3 +40,9 @@ After Effects 설치 효과, 글꼴, 권한이 확인된 렌더 큐 항목과 �
 독립 아키텍처·Adobe 리뷰와 보안·신뢰성 감사의 두 번째 검토는 `a4e5eb6d3955adad9d45aabf224872a80f115c8a`를 실행했다. 실제 미디어로 재현한 기존 산출물의 납품 출처 오판, 완료되지 않은 계획의 보고서 오판, 관측 대상 로그 경로 충돌을 확인했다. 후속 수정은 변경 전후 산출물 해시, 저널의 전체 완료 보고서 기록, 관측 경로 보호 및 Premiere 출력의 경로별 사후 조건을 추가한다. 네이티브 전환은 생성된 트랙 항목과 시간 범위를 검증하며 효과 식별자와 서브프레임 리플 의미는 호스트에서 추가로 검증해야 한다.
 
 `a4e5eb6`의 정확한 소스에서 실행한 오프라인 독립 감사의 Python 테스트 130개는 실제 FilmCraft 단일 카메라 실행을 포함해 통과했다. 해당 후보의 Windows와 macOS 집중 테스트도 통과했지만 기존 종합 selftest의 경로 고정 단언에서 실패했다. 후속 커밋에서 모의 홈 디렉터리와 AE 결과 경로를 실제 플랫폼 표현으로 정규화했다. [두 번째 후보 GitHub Actions](https://github.com/tkgo11/adobe-autonomous-editor/actions/runs/50175956848)
+
+## 멀티컷 제작과 캡션·인코더 제어 추가
+
+`runtime/produce_multicut.py`는 `schemas/edit_spec.schema.json` 컷리스트로 여러 소스 구간을 연결한 편집 가능한 FilmCraft 프로젝트를 만들고, 구간별 타임라인·소스 범위·비디오/오디오 링크와 중심 크로스 디졸브를 재개방 검사한 뒤 H.264/AAC 렌더를 QC로 다시 측정한다. Linux에서 공식 릴리스 SHA-256을 확인한 FilmCraft CLI 0.21.1과 EffectCraft CLI 0.26.0을 사용해 기존 합성 스모크 테스트와 단일 카메라 테스트를 실행했고, 멀티컷 통합 테스트에서는 2개 합성 소스의 3구간·60프레임·크로스 디졸브 2개 타임라인과 렌더 프레임 색 순서(빨강·파랑·빨강)까지 확인했다. [FilmCraft 제작](../testing/filmcraft-production.md)
+
+Premiere UXP 브리지에는 27.0 공개 타입 선언에서 확인한 `listCaptionTracks`, `setCaptionTrackMute`, `renameCaptionTrack`, `encoderStatus`, `launchEncoder`, `startEncoderBatch` 오퍼레이션을 추가하고, 엄격한 계획 계약과 Node 대역 계약 테스트를 보강했다. 실제 Adobe 호스트 검증은 아직 0건이다. 갱신된 선언 분모는 Premiere 63개, After Effects 58개로 121개이며 그중 오프라인 계약 검증은 0/121, 호스트 검증도 0/121이다. 전체 오프라인 계약 검증 항목은 8개다. `tests/test_traceability.py`는 요구사항 진행표의 증거 경로와 역량 레지스트리 생성 결과, 선언·검증 수량, 스키마 문서의 일관성을 검사한다.

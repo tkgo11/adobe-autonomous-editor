@@ -530,7 +530,10 @@
       "status": "NOT_IMPLEMENTED",
       "evidence": [
         "runtime/produce_single_camera.py",
-        "tests/test_produce_single_camera.py"
+        "tests/test_produce_single_camera.py",
+        "runtime/produce_multicut.py",
+        "tests/test_produce_multicut.py",
+        "docs/testing/filmcraft-production.md"
       ],
       "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
     },
@@ -837,7 +840,9 @@
       "id": "TRACK-002",
       "name": "추적 매핑",
       "status": "NOT_IMPLEMENTED",
-      "evidence": [],
+      "evidence": [
+        "tests/test_traceability.py"
+      ],
       "limitation": "그룹의 일부 범위만 기록됨. 전체 범위는 원 요구사항과 레지스트리 참고"
     },
     {

@@ -25,10 +25,11 @@ from rpc_client import call
 
 Inspection = Literal[
     "ping", "hostInfo", "capabilities", "projectState", "listProjectItems",
-    "listTimeline", "getSequenceSettings", "listVideoEffects", "listAudioEffects",
-    "listVideoTransitions", "transcriptionLanguages",
+    "listTimeline", "listCaptionTracks", "getSequenceSettings", "listVideoEffects", "listAudioEffects",
+    "listVideoTransitions", "transcriptionLanguages", "encoderStatus",
 ]
-PROJECT_INSPECTIONS = frozenset({"projectState", "listProjectItems", "listTimeline", "getSequenceSettings"})
+PROJECT_INSPECTIONS = frozenset({"projectState", "listProjectItems", "listTimeline", "listCaptionTracks",
+                                 "getSequenceSettings"})
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 REGISTRY = Path(__file__).resolve().parents[1] / "docs/audit/capability-registry.json"
 MAX_REPORT_BYTES = 8 * 1024 * 1024
