@@ -508,14 +508,16 @@ def main():
     check(lufs == -14.2 and peak == -1.5, "qc loudness parse failed")
 
     with tempfile.TemporaryDirectory() as td_raw:
-        td = Path(td_raw)
+        # Temporary roots on macOS and Windows can contain platform symlinks or
+        # short names; runtime state checks require the canonical directory.
+        td = Path(td_raw).resolve()
         secret = "selftest-secret"
+        fake_bin = td / "fake-python-bin"
+        fake_bin.mkdir()
 
         if os.name == "posix":
             # A version-compatible Python that cannot create a pip-enabled venv
             # must be skipped in favor of the managed interpreter.
-            fake_bin = td / "fake-python-bin"
-            fake_bin.mkdir()
             fake_python = fake_bin / "python3"
             fake_python.write_text("#!/bin/sh\ncase \"$1\" in -c) printf '%s\\n' \"$0\"; exit 0;; esac\nexit 1\n")
             fake_python.chmod(0o755)
