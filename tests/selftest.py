@@ -114,7 +114,7 @@ def main():
     check(m["manifestVersion"] == 5, "UXP manifest must be v5")
     check(m["host"]["minVersion"] == "25.6.0", "Premiere minimum mismatch")
     domains = m.get("requiredPermissions", {}).get("network", {}).get("domains", [])
-    check(any("127.0.0.1:8765" in x for x in domains), "Premiere broker permission missing")
+    check(domains == "all" or any("127.0.0.1:8765" in x for x in domains), "Premiere broker permission missing")
 
     js = (ROOT / "templates/premiere-uxp/index.js").read_text()
     for op in [

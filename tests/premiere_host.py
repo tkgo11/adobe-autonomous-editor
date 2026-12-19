@@ -86,7 +86,7 @@ async def verify_premiere(args, work, report):
     report["discovered_api"] = await rpc("capabilities")
     original = work / "synthetic.prproj"
     project = await rpc("createProject", path=str(original))
-    require(Path(project["path"]).resolve() == original, "Premiere opened a different project path")
+    require(Path(project["path"]).samefile(original), "Premiere opened a different project path")
     project_target = {"projectGuid": project["guid"]}
     imported = await rpc("importFiles", **project_target, paths=[str(source)])
     require(len(imported["items"]) == 1, "Expected one imported source")
@@ -137,7 +137,7 @@ async def verify_premiere(args, work, report):
         report["not_run"]["video_render"] = "Supply a local H.264 + AAC .epr with --video-preset."
 
     saved = await rpc("saveProject", **project_target)
-    require(Path(saved["path"]).resolve() == original, "Saved path changed")
+    require(Path(saved["path"]).samefile(original), "Saved path changed")
     wait_for_artifact(original, 20)
     copy = work / "reopen.prproj"
     copy_result = await rpc("saveProjectAs", **project_target, path=str(copy))

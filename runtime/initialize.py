@@ -34,6 +34,7 @@ from crafting_apps import install_video_clis, probe as probe_crafting_app
 from managed_release import fallback_state_directory, private_state_directory
 from package_bridge import package as package_bridge
 from platform_support import desktop_probe, find_adobe_tool, find_upia, launch_application, product_version, upia_install_command
+from control_surfaces import discover as discover_control_surface
 from toolchain import ensure_media_tools, probe_system_media_tools
 
 
@@ -517,6 +518,7 @@ def main():
     desktop = desktop_probe()
     desktop_available = bool(desktop.get("available"))
     desktop_backend = desktop.get("backend")
+    computer_use = discover_control_surface()
 
     ae_probe = {"available": bool(tools["afterfx"]), "script_rpc": False}
     if tools["afterfx"] and not adobe_required:
@@ -537,6 +539,7 @@ def main():
             ae_probe["error"] = str(exc)
 
     capabilities = {
+        "control_surfaces": {"computer_use": computer_use, "desktop": desktop},
         "routing": {
             "policy": ns.editor_priority,
             "priority_order": ["filmcraft", "effectcraft", "premiere", "after_effects"] if ns.editor_priority == "crafting-first" else ["premiere", "after_effects"],
@@ -562,6 +565,7 @@ def main():
         },
         "media": {"ffmpeg": bool(tools["ffmpeg"]), "ffprobe": bool(tools["ffprobe"]), "bootstrap": media_tools},
         "desktop": desktop,
+        "computer_use": computer_use,
     }
     write_text_atomically((job / "plans/capability_matrix.json"), json.dumps(capabilities, indent=2, ensure_ascii=False))
 

@@ -7,8 +7,10 @@ const { host, versions } = require("uxp");
 const cfg = require("./runtime-config.js");
 
 const statusEl = document.getElementById("status");
+const reconnectEl = document.getElementById("reconnect");
 let socket = null;
 let reconnectTimer = null;
+let connectTimer = null;
 
 function setStatus(text) { if (statusEl) statusEl.textContent = text; }
 function guidString(g) { try { return g && g.toString ? g.toString() : String(g); } catch (_) { return String(g); } }
@@ -28,6 +30,8 @@ function verify(condition, description) {
 
 function pathKey(path) {
   if (typeof path !== "string" || !path.length) throw new Error("A nonempty file path is required");
+  if (path.startsWith("\\\\?\\UNC\\")) path = "\\\\" + path.slice(8);
+  else if (path.startsWith("\\\\?\\")) path = path.slice(4);
   if (/^[a-z]:[\\/]|^\\\\/i.test(path)) return path.replace(/\\/g, "/").toLowerCase();
   return path;
 }
@@ -112,9 +116,10 @@ async function targetBin(project, id) {
 }
 
 function transact(project, actionOrActions, label) {
-  const actions = Array.isArray(actionOrActions) ? actionOrActions : [actionOrActions];
-  if (!actions.length || actions.some(action => !action)) throw new Error(`No valid actions for ${label}`);
   const execute = () => {
+    const built = typeof actionOrActions === "function" ? actionOrActions() : actionOrActions;
+    const actions = Array.isArray(built) ? built : [built];
+    if (!actions.length || actions.some(action => !action)) throw new Error(`No valid actions for ${label}`);
     const committed = project.executeTransaction(compound => {
       for (const action of actions) {
         if (compound.addAction(action) !== true) throw new Error(`Compound action rejected: ${label}`);
@@ -558,7 +563,7 @@ const handlers = {
   async renameProjectItem(args) {
     const p = await activeProject(args); const item = await findProjectItem(p, args.projectItemId);
     if (typeof args.name !== "string" || !args.name) throw new Error("Project item name must be a nonempty string");
-    transact(p, ppro.ProjectItem.cast(item).createSetNameAction(args.name), "Rename project item");
+    transact(p, () => ppro.ProjectItem.cast(item).createSetNameAction(args.name), "Rename project item");
     const actual = await findProjectItem(p, args.projectItemId);
     verify(actual.name === args.name, "project item name");
     return { id: await itemId(actual), name: actual.name };
@@ -567,7 +572,7 @@ const handlers = {
   async setProjectItemLabel(args) {
     const p = await activeProject(args); const item = await findProjectItem(p, args.projectItemId);
     if (!Number.isInteger(args.colorLabelIndex) || args.colorLabelIndex < 0) throw new Error("Invalid color label index");
-    transact(p, ppro.ProjectItem.cast(item).createSetColorLabelAction(args.colorLabelIndex), "Set project item label");
+    transact(p, () => ppro.ProjectItem.cast(item).createSetColorLabelAction(args.colorLabelIndex), "Set project item label");
     const colorLabelIndex = await ppro.ProjectItem.cast(await findProjectItem(p, args.projectItemId)).getColorLabelIndex();
     verify(colorLabelIndex === args.colorLabelIndex, "project item label");
     return { id: await itemId(item), colorLabelIndex };
@@ -576,7 +581,7 @@ const handlers = {
   async moveProjectItem(args) {
     const p = await activeProject(args); const item = await findProjectItem(p, args.projectItemId); const dest = await targetBin(p, args.targetBinId);
     const parent = await ppro.ProjectItem.cast(item).getParentBin();
-    transact(p, parent.createMoveItemAction(ppro.ProjectItem.cast(item), dest), "Move project item");
+    transact(p, () => parent.createMoveItemAction(ppro.ProjectItem.cast(item), dest), "Move project item");
     verify((await binItemIds(dest)).has(await itemId(item)), "project item in requested destination bin");
     return { ok: true, projectItemId: await itemId(item), targetBinId: args.targetBinId ?? null };
   },
@@ -584,7 +589,7 @@ const handlers = {
   async removeProjectItem(args) {
     const p = await activeProject(args); const item = await findProjectItem(p, args.projectItemId); const parent = await ppro.ProjectItem.cast(item).getParentBin();
     const id = await itemId(item);
-    transact(p, parent.createRemoveItemAction(ppro.ProjectItem.cast(item)), "Remove project item");
+    transact(p, () => parent.createRemoveItemAction(ppro.ProjectItem.cast(item)), "Remove project item");
     verify(!(await binItemIds(parent)).has(id), "project item removed from its parent");
     return { ok: true, removedProjectItemId: id };
   },
@@ -617,8 +622,7 @@ const handlers = {
   async createSubclip(args) {
     const p = await activeProject(args); const clip = ppro.ClipProjectItem.cast(await findProjectItem(p, args.projectItemId));
     if (!clip.createSubClipAction) throw new Error("createSubClipAction requires Premiere 26.3+");
-    const action = clip.createSubClipAction(String(args.name), tick(args.startSeconds), tick(args.endSeconds), args.hasHardBoundaries !== false, {takeVideo: args.takeVideo !== false, takeAudio: args.takeAudio !== false});
-    transact(p, action, "Create subclip"); return { ok: true };
+    transact(p, () => clip.createSubClipAction(String(args.name), tick(args.startSeconds), tick(args.endSeconds), args.hasHardBoundaries !== false, {takeVideo: args.takeVideo !== false, takeAudio: args.takeAudio !== false}), "Create subclip"); return { ok: true };
   },
 
   async transcribeProjectItem(args) {
@@ -655,7 +659,7 @@ const handlers = {
     const p = await activeProject(args); const clip = ppro.ClipProjectItem.cast(await findProjectItem(p, args.projectItemId));
     if (!ppro.Transcript) throw new Error("Transcript API unavailable");
     const segments = ppro.Transcript.importFromJSON(String(args.json));
-    transact(p, ppro.Transcript.createImportTextSegmentsAction(segments, clip), "Import transcript");
+    transact(p, () => ppro.Transcript.createImportTextSegmentsAction(segments, clip), "Import transcript");
     return { ok: true };
   },
 
@@ -681,7 +685,7 @@ const handlers = {
     const p = await activeProject(args); const bin = await targetBin(p, args.parentBinId);
     if (typeof args.name !== "string" || !args.name) throw new Error("Bin name must be a nonempty string");
     const before = await binItemIds(bin);
-    transact(p, bin.createBinAction(args.name, args.makeUnique !== false), `Create bin ${args.name}`);
+    transact(p, () => bin.createBinAction(args.name, args.makeUnique !== false), `Create bin ${args.name}`);
     const added = (await newBinItems(bin, before)).filter(item => ppro.FolderItem.cast(item));
     verify(added.length === 1 && (added[0].name === args.name || args.makeUnique !== false), "new bin under the requested parent");
     return { ok: true, id: await itemId(added[0]), name: added[0].name };
@@ -706,7 +710,7 @@ const handlers = {
   async duplicateSequence(args) {
     const p = await activeProject(args); const s = await sequenceByGuid(p, args.sequenceGuid);
     const existing = new Set((await p.getSequences()).map(sequence => guidString(sequence.guid)));
-    transact(p, s.createCloneAction(), "Duplicate sequence");
+    transact(p, () => s.createCloneAction(), "Duplicate sequence");
     const added = (await p.getSequences()).filter(sequence => !existing.has(guidString(sequence.guid)));
     verify(added.length === 1, "one new sequence after duplicate");
     return describeSequence(p, added[0]);
@@ -766,7 +770,7 @@ const handlers = {
       if (typeof args[field] !== type) throw new Error(`${field} must be a ${type}`);
       requireHostTrue(await st[`set${suffix}`](args[field]), `Set sequence quality ${field}`);
     }
-    transact(p, s.createSetSettingsAction(st), "Set sequence quality");
+    transact(p, () => s.createSetSettingsAction(st), "Set sequence quality");
     const actual = await s.getSettings();
     const values = {};
     for (const [suffix, field] of settings) {
@@ -780,7 +784,7 @@ const handlers = {
     const p = await activeProject(args); const s = await sequenceByGuid(p, args.sequenceGuid);
     const tr = args.mediaType === "audio" ? await s.getAudioTrack(Number(args.trackIndex)) : (args.mediaType === "caption" ? await s.getCaptionTrack(Number(args.trackIndex)) : await s.getVideoTrack(Number(args.trackIndex)));
     if (!tr.createSetNameAction) throw new Error("Track rename requires Premiere 26.3+");
-    transact(p, tr.createSetNameAction(String(args.name)), "Rename track"); return { ok: true, name: tr.name };
+    transact(p, () => tr.createSetNameAction(String(args.name)), "Rename track"); return { ok: true, name: tr.name };
   },
 
   async listCaptionTracks(args) {
@@ -813,7 +817,7 @@ const handlers = {
     if (typeof args.name !== "string" || !args.name.trim()) throw new Error("Caption track name must be nonempty text");
     const tr = await captionTrackAt(s, args.trackIndex);
     if (typeof tr.createSetNameAction !== "function") throw new Error("Caption track rename API is unavailable");
-    transact(p, tr.createSetNameAction(args.name), "Rename caption track");
+    transact(p, () => tr.createSetNameAction(args.name), "Rename caption track");
     const readback = await captionTrackAt(s, args.trackIndex);
     verify(readback.name === args.name, "caption track name");
     return { ok: true, index: args.trackIndex, name: readback.name };
@@ -835,15 +839,18 @@ const handlers = {
 
   async insertProjectItem(args) {
     const p = await activeProject(args); const s = await sequenceByGuid(p, args.sequenceGuid);
-    const pi = await findProjectItem(p, args.projectItemId); const editor = ppro.SequenceEditor.getEditor(s);
+    const pi = await findProjectItem(p, args.projectItemId);
     const at = tick(args.timeSeconds);
     const { videoTrackIndex = 0, audioTrackIndex = 0 } = args;
     if (![videoTrackIndex, audioTrackIndex].every(index => Number.isInteger(index) && index >= 0)) throw new Error("Target track indexes must be nonnegative integers");
     if (args.mode !== undefined && !["overwrite", "insert"].includes(args.mode)) throw new Error("Unknown clip insertion mode");
     const before = await clipsAt(s, videoTrackIndex, audioTrackIndex, args.projectItemId, at);
-    const action = args.mode === "overwrite"
-      ? editor.createOverwriteItemAction(pi, at, videoTrackIndex, audioTrackIndex)
-      : editor.createInsertProjectItemAction(pi, at, videoTrackIndex, audioTrackIndex, args.limitShift === true);
+    const action = () => {
+      const editor = ppro.SequenceEditor.getEditor(s);
+      return args.mode === "overwrite"
+        ? editor.createOverwriteItemAction(pi, at, videoTrackIndex, audioTrackIndex)
+        : editor.createInsertProjectItemAction(pi, at, videoTrackIndex, audioTrackIndex, args.limitShift === true);
+    };
     transact(p, action, `${args.mode === "overwrite" ? "Overwrite" : "Insert"} project item`);
     const clips = await clipsAt(s, videoTrackIndex, audioTrackIndex, args.projectItemId, at);
     const videoAdded = clips.video.length > before.video.length;
@@ -861,7 +868,7 @@ const handlers = {
     if (start.seconds < 0 || end.seconds <= start.seconds) throw new Error("Clip out point must follow its nonnegative in point");
     const mediaType = ppro.Constants.MediaType.ANY;
     if (!clip?.getInPoint || !clip.getOutPoint || mediaType === undefined) throw new Error("Clip in/out readback is unavailable");
-    transact(p, clip.createSetInOutPointsAction(start, end), "Set project item in/out");
+    transact(p, () => clip.createSetInOutPointsAction(start, end), "Set project item in/out");
     const inPoint = timeSnapshot(await clip.getInPoint(mediaType));
     const outPoint = timeSnapshot(await clip.getOutPoint(mediaType));
     verify(inPoint.ticks === start.ticks && outPoint.ticks === end.ticks, "project item in and out points");
@@ -884,7 +891,7 @@ const handlers = {
       if (args.moveBySeconds !== undefined) throw new Error("A move must be requested separately from explicit start/end/in/out edits");
       const time = tick(args[field]);
       expected[name] = time.ticks;
-      actions.push(item[method](time));
+      actions.push(() => item[method](time));
     }
     if (args.moveBySeconds !== undefined) {
       const delta = tick(args.moveBySeconds);
@@ -892,15 +899,15 @@ const handlers = {
       expected.end = (await item.getEndTime()).add(delta).ticks;
       expected.inPoint = (await item.getInPoint()).ticks;
       expected.outPoint = (await item.getOutPoint()).ticks;
-      actions.push(item.createMoveAction(delta));
+      actions.push(() => item.createMoveAction(delta));
     }
     if (args.disabled !== undefined) {
       if (typeof args.disabled !== "boolean") throw new Error("disabled must be a boolean");
-      actions.push(item.createSetDisabledAction(args.disabled));
+      actions.push(() => item.createSetDisabledAction(args.disabled));
     }
     if (args.name !== undefined) {
       if (typeof args.name !== "string" || !args.name) throw new Error("name must be a nonempty string");
-      actions.push(item.createSetNameAction(args.name));
+      actions.push(() => item.createSetNameAction(args.name));
     }
     let preservedRanges = null;
     let originalRange = null;
@@ -919,7 +926,7 @@ const handlers = {
       }
       assertClipRange(originalRange, preservedRanges, expected.start ?? originalRange.startTicks, expected.end ?? originalRange.endTicks);
     }
-    transact(p, actions, "Edit track item");
+    transact(p, () => actions.map(create => create()), "Edit track item");
     const selector = args.itemSelector;
     const located = selector ? await timelineItem(s, {
       mediaType: args.mediaType, itemSelector: { ...selector, startTicks: expected.start ?? selector.startTicks }
@@ -960,7 +967,7 @@ const handlers = {
       }
     }
     const editor = ppro.SequenceEditor.getEditor(s);
-    const action = editor.createCloneTrackItemAction(item, offset,
+    const action = () => ppro.SequenceEditor.getEditor(s).createCloneTrackItemAction(item, offset,
       mediaType === "video" ? trackOffset : 0, mediaType === "audio" ? trackOffset : 0, false, false);
     transact(p, action, "Duplicate track item");
     const original = await timelineItem(s, { mediaType, itemSelector: source.itemSelector });
@@ -990,12 +997,11 @@ const handlers = {
     }
     const expected = timelineAfterRemoval(await timelineRanges(s), selected, args.ripple === true);
     const editor = ppro.SequenceEditor.getEditor(s);
-    const built = ppro.TrackItemSelection.createEmptySelection(selection => {
+    ppro.TrackItemSelection.createEmptySelection(selection => {
       for (const item of clips) requireHostTrue(selection.addItem(item, false), "Select track item for removal");
-      const action = editor.createRemoveItemsAction(selection, args.ripple === true, ppro.Constants.MediaType.VIDEO, false);
+      const action = () => editor.createRemoveItemsAction(selection, args.ripple === true, ppro.Constants.MediaType.VIDEO, false);
       transact(p, action, "Remove track items");
     });
-    requireHostTrue(built, "Create track item selection");
     verify(sameTimelineRanges(expected, await timelineRanges(s)), "clip removal and remaining timeline ranges");
     return { removedCount: clips.length, ripple: args.ripple === true };
   },
@@ -1028,7 +1034,7 @@ const handlers = {
     const matches = rows => rows.map(describeMarker).filter(row => row.name === name && row.type === type &&
       row.comments === comments && row.start.ticks === start.ticks && row.duration.ticks === duration.ticks);
     const before = matches(markers.getMarkers()).length;
-    transact(p, markers.createAddMarkerAction(name, type, start, duration, comments), "Add marker");
+    transact(p, () => markers.createAddMarkerAction(name, type, start, duration, comments), "Add marker");
     const actual = matches((await ppro.Markers.getMarkers(s)).getMarkers());
     verify(actual.length === before + 1, "new marker with requested properties");
     return { ok: true, marker: actual[actual.length - 1] };
@@ -1040,9 +1046,9 @@ const handlers = {
     const outTime = args.outSeconds === undefined ? null : tick(args.outSeconds);
     if (inTime && outTime && inTime.seconds > outTime.seconds) throw new Error("Sequence in point must precede the out point");
     const actions = [];
-    if (inTime) actions.push(s.createSetInPointAction(inTime));
-    if (outTime) actions.push(s.createSetOutPointAction(outTime));
-    transact(p, actions, "Set sequence range");
+    if (inTime) actions.push(() => s.createSetInPointAction(inTime));
+    if (outTime) actions.push(() => s.createSetOutPointAction(outTime));
+    transact(p, () => actions.map(create => create()), "Set sequence range");
     const actualIn = timeSnapshot(await s.getInPoint());
     const actualOut = timeSnapshot(await s.getOutPoint());
     if (inTime) verify(actualIn.ticks === inTime.ticks, "sequence in point");
@@ -1077,7 +1083,7 @@ const handlers = {
     const matchName = component && await component.getMatchName();
     if (!matchName) throw new Error("Premiere did not create the requested effect");
     const count = chain.getComponentCount();
-    transact(p, chain.createAppendComponentAction(component), "Add effect");
+    transact(p, () => chain.createAppendComponentAction(component), "Add effect");
     const components = await componentSnapshot(await item.getComponentChain());
     verify(components.length === count + 1 && components[count].matchName === matchName, "new effect at the end of the component chain");
     return { ok: true, components };
@@ -1094,22 +1100,25 @@ const handlers = {
     if (!component || (args.componentMatchName && await component.getMatchName() !== args.componentMatchName)) throw new Error("Effect component changed; refresh getComponents");
     const param = component.getParam(args.paramIndex);
     if (!param || (args.paramDisplayName && param.displayName !== args.paramDisplayName)) throw new Error("Effect parameter changed; refresh getComponents");
-    const actions = [];
     if (args.timeVarying !== undefined && typeof args.timeVarying !== "boolean") throw new Error("timeVarying must be a boolean");
     if (args.addKeyframe !== undefined && typeof args.addKeyframe !== "boolean") throw new Error("addKeyframe must be a boolean");
     if (args.timeSeconds !== undefined && !args.addKeyframe) throw new Error("timeSeconds requires addKeyframe:true");
     const timeVarying = args.timeVarying ?? param.isTimeVarying();
     if (args.addKeyframe && !timeVarying) throw new Error("Adding a keyframe requires a time-varying parameter");
-    if (args.timeVarying !== undefined && args.timeVarying !== param.isTimeVarying()) {
-      actions.push(param.createSetTimeVaryingAction(args.timeVarying));
-    }
     const [nativeValue, expected] = effectInput(param, args.value, await param.getStartValue());
-    const frame = param.createKeyframe(nativeValue);
-    if (args.timeSeconds !== undefined) frame.position = tick(args.timeSeconds);
-    const position = args.addKeyframe ? frame.position : null;
-    if (args.addKeyframe) actions.push(param.createAddKeyframeAction(frame));
-    else actions.push(param.createSetValueAction(frame, args.safeForPlayback !== false));
-    transact(p, actions, "Set effect parameter");
+    let position = null;
+    transact(p, () => {
+      const actions = [];
+      if (args.timeVarying !== undefined && args.timeVarying !== param.isTimeVarying()) {
+        actions.push(param.createSetTimeVaryingAction(args.timeVarying));
+      }
+      const frame = param.createKeyframe(nativeValue);
+      if (args.timeSeconds !== undefined) frame.position = tick(args.timeSeconds);
+      position = args.addKeyframe ? frame.position : null;
+      actions.push(args.addKeyframe ? param.createAddKeyframeAction(frame)
+        : param.createSetValueAction(frame, args.safeForPlayback !== false));
+      return actions;
+    }, "Set effect parameter");
     verify(param.isTimeVarying() === timeVarying, "parameter time-varying state");
     if (position) verify(param.getKeyframeListAsTickTimes().some(time => time.ticks === position.ticks), "effect keyframe position");
     const value = serializeEffectValue(position ? param.getKeyframePtr(position) : await param.getStartValue());
@@ -1134,7 +1143,7 @@ const handlers = {
       .setDuration(duration)
       .setForceSingleSided(!!args.forceSingleSided)
       .setTransitionAlignment(Number(args.alignment || 0));
-    transact(p, item.createAddVideoTransitionAction(trans, opts), "Add video transition");
+    transact(p, () => item.createAddVideoTransitionAction(trans, opts), "Add video transition");
     const transitions = track.getTrackItems(type, false);
     verify(transitions.length === count + 1, "new video transition in target track");
     let matchCount = 0;
@@ -1273,24 +1282,36 @@ let dispatchQueue = Promise.resolve();
 function connect() {
   if (socket && (socket.readyState === 0 || socket.readyState === 1)) return;
   if (reconnectTimer) clearTimeout(reconnectTimer);
+  if (connectTimer) clearTimeout(connectTimer);
+  if (!/^ws:\/\/(127\.0\.0\.1|localhost):8765\/?$/.test(cfg.endpoint)) {
+    setStatus("Bridge endpoint must be the local broker on port 8765");
+    return;
+  }
   setStatus(`Connecting to ${cfg.endpoint}…`);
-  const connection = new WebSocket(cfg.endpoint);
+  let connection;
+  try {
+    connection = new WebSocket(cfg.endpoint);
+  } catch (error) {
+    setStatus(`WebSocket unavailable: ${error && error.message ? error.message : String(error)}`);
+    reconnectTimer = setTimeout(connect, 5000);
+    return;
+  }
   socket = connection;
+  connectTimer = setTimeout(() => {
+    if (socket === connection && connection.readyState === WebSocket.CONNECTING) {
+      setStatus(`Connection to ${cfg.endpoint} is still pending; retrying…`);
+      try { connection.close(); } catch (_) {}
+    }
+  }, 8000);
   let generation = null;
   const connected = () => socket === connection && connection.readyState === 1;
   connection.onopen = async () => {
-    let caps = [];
-    try {
-      const discovered = await handlers.capabilities();
-      caps = Object.keys(discovered).filter(key => discovered[key] === true);
-    } catch (error) {
-      setStatus(`Connected with capability discovery error: ${error.message}`);
-    }
+    if (connectTimer) clearTimeout(connectTimer);
     if (!connected()) return;
-    setStatus(`Connected — Premiere ${host.version}, UXP ${versions.uxp}`);
+    setStatus(`Authenticating — Premiere ${host.version}, UXP ${versions.uxp}`);
     connection.send(JSON.stringify({
       type: "hello", protocols: [2], secret: cfg.secret, premiereVersion: host.version,
-      uxpVersion: versions.uxp, bridgeVersion: cfg.bridgeVersion, capabilities: caps
+      uxpVersion: versions.uxp, bridgeVersion: cfg.bridgeVersion, capabilities: []
     }));
   };
   connection.onmessage = event => {
@@ -1300,6 +1321,7 @@ function connect() {
     if (message.type === "helloAck") {
       if (generation === null && message.protocol === 2 && Number.isSafeInteger(message.generation)) {
         generation = message.generation;
+        setStatus(`Connected — Premiere ${host.version}, UXP ${versions.uxp}`);
       }
       return;
     }
@@ -1322,13 +1344,25 @@ function connect() {
       setStatus(`Bridge transport error: ${error.message}`);
     });
   };
-  connection.onerror = () => { if (socket === connection) setStatus("Bridge connection error; retrying…"); };
-  connection.onclose = () => {
+  connection.onerror = () => {
+    if (socket === connection) setStatus(`Bridge connection error to ${cfg.endpoint} (readyState ${connection.readyState}); retrying…`);
+  };
+  connection.onclose = event => {
     if (socket !== connection) return;
-    setStatus("Disconnected; retrying…");
+    if (connectTimer) clearTimeout(connectTimer);
+    setStatus(`Disconnected from ${cfg.endpoint} (code ${event?.code || "unknown"}); retrying…`);
     reconnectTimer = setTimeout(connect, 1500);
   };
 }
+
+if (reconnectEl) reconnectEl.addEventListener("click", () => {
+  if (socket) {
+    const previous = socket;
+    socket = null;
+    try { previous.close(); } catch (_) {}
+  }
+  connect();
+});
 
 try {
   const { entrypoints } = require("uxp");

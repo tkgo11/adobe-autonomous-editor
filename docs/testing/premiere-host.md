@@ -18,6 +18,8 @@ node --test tests/premiere_uxp.test.cjs
 python tests/premiere_host.py --run-disposable-host-tests --output-root <existing-directory> --secret-file <job-runtime-bridge-secret.txt> --video-preset <h264-aac.epr>
 ```
 
+After installing the CCX, use **Window → UXP Plugins → Autonomous Editor Bridge** to create the panel. Verify its visible status reports an authenticated Premiere build before calling the broker. The bridge sends its protocol hello immediately after the WebSocket opens. Query `capabilities` separately after authentication. This avoids blocking the handshake on optional cross-application discovery. Premiere 27.0.1 denied the tested loopback domain lists with `Manifest entry not found`, while Adobe's documented `domains: "all"` permission connected. The installed bridge therefore requests that broader permission. Its connection code validates the endpoint as `ws://127.0.0.1:8765` or `ws://localhost:8765`. Reinstall and restart Premiere after changing the manifest.
+
 특정 비디오 효과를 검증하려면 검색한 ID를 `--video-effect <match-name>`으로 전달합니다. 실행기는 새로운 `premiere-host-*` 디렉터리에 합성 소스, 두 개의 편집 가능한 프로젝트, PNG 프레임 및 결과 보고서를 작성합니다. 렌더가 요청되면 MP4도 작성합니다. 프로젝트 GUID와 디스크 경로로 작업 대상을 확인하고 테스트가 생성한 프로젝트만 저장하거나 닫습니다. 문제 발생 시 동작을 재시도하지 않고 당시까지의 결과를 `evidence.json`에 기록합니다.
 
 ## 검증 범위와 남은 작업

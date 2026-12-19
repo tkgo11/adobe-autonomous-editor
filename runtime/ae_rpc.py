@@ -430,7 +430,20 @@ JS_RUNTIME = r'''
   function doAction(a){
     var c,l,p,e,rq,om,indices,details={op:a.op,ok:true};
     switch(a.op){
-      case "projectInfo": details.project=projectIdentity();details.hostVersion=app.version;details.hostBuild=app.buildName;break;
+      case "projectInfo": details.project=projectIdentity();details.hostVersion=app.version;details.hostBuild=app.buildName;
+        details.color={workingSpace:app.project.workingSpace,bitsPerChannel:app.project.bitsPerChannel,
+          linearizeWorkingSpace:app.project.linearizeWorkingSpace,linearBlending:app.project.linearBlending};break;
+      case "setProjectColor":
+        var profiles=app.project.listColorProfiles(), profileFound=a.workingSpace==="";
+        for(var profileIndex=0;profileIndex<profiles.length;profileIndex++)if(profiles[profileIndex]===a.workingSpace)profileFound=true;
+        if(!profileFound)throw new Error("Color profile is unavailable");
+        app.project.workingSpace=a.workingSpace;
+        if(a.bitsPerChannel!==undefined)app.project.bitsPerChannel=a.bitsPerChannel;
+        if(a.linearizeWorkingSpace!==undefined)app.project.linearizeWorkingSpace=a.linearizeWorkingSpace;
+        if(a.linearBlending!==undefined)app.project.linearBlending=a.linearBlending;
+        var actualSpace=app.project.workingSpace;
+        if(actualSpace!==a.workingSpace&&!(a.workingSpace===""&&actualSpace==="None"))throw new Error("Working color space readback mismatch");
+        details.workingSpace=app.project.workingSpace;break;
       case "listEffects": details.effects=inspectEffects(a);break;
       case "listFonts": details.fonts=inspectFonts(a);break;
       case "inspectRenderQueue": details.renderQueue=inspectRenderQueue(a);break;
@@ -588,6 +601,14 @@ def _prepare_plan(plan: dict, *, allow_menu_commands: bool = False) -> dict:
         op = action["op"]
         if op not in SUPPORTED_OPERATIONS:
             raise ValueError(f"Unsupported AE action: {op}")
+        if op == "setProjectColor":
+            if not isinstance(action.get("workingSpace"), str):
+                raise ValueError("setProjectColor requires a workingSpace string")
+            if "bitsPerChannel" in action and (type(action["bitsPerChannel"]) is not int or action["bitsPerChannel"] not in (8, 16, 32)):
+                raise ValueError("bitsPerChannel must be 8, 16 or 32")
+            for field in ("linearizeWorkingSpace", "linearBlending"):
+                if field in action and type(action[field]) is not bool:
+                    raise ValueError(f"{field} must be boolean")
         if op in {"listEffects", "listFonts", "inspectRenderQueue"}:
             for name, low, high in (("offset", 0, 100000), ("limit", 1, 500)):
                 if name in action and (type(action[name]) is not int or not low <= action[name] <= high):
@@ -688,7 +709,7 @@ def dispatch(afterfx: str, jsx_path: Path, result_path: Path, timeout: float, *,
         return failure("INVALID_DISPATCH", str(exc))
 
     try:
-        with tempfile.TemporaryDirectory(prefix="aae-ae-dispatch-") as directory:
+        with tempfile.TemporaryDirectory(prefix="aae-ae-dispatch-", ignore_cleanup_errors=True) as directory:
             immutable_script = Path(directory).resolve() / "dispatch.jsx"
             immutable_script.write_text(jsx, encoding="utf-8")
             command = dispatch_command(afterfx, immutable_script, system=platform.system())

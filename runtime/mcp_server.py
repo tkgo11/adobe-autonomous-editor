@@ -21,6 +21,7 @@ from starlette.responses import PlainTextResponse
 from execution_journal import Journal
 from operation_contracts import validate_action
 from rpc_client import call
+from control_surfaces import mcp_configuration
 
 
 Inspection = Literal[
@@ -122,6 +123,50 @@ def create_server(job: Path, control_port: int, project_guid: str | None = None)
         if not reply["ok"]:
             return {key: reply[key] for key in ("ok", "error", "errorCode", "outcome") if key in reply}
         return {"ok": True, "result": reply["result"], "outcome": reply["outcome"]}
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True,
+                                            openWorldHint=True), structured_output=True)
+    async def computer_use_list_tools() -> dict[str, Any]:
+        """List tools from an optional operator-configured Computer Use MCP server."""
+        configuration = mcp_configuration()
+        if not configuration:
+            return {"ok": False, "state": "NOT_CONFIGURED", "tools": []}
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+        try:
+            async with stdio_client(StdioServerParameters(**configuration)) as (reader, writer):
+                async with ClientSession(reader, writer) as session:
+                    await session.initialize()
+                    result = await session.list_tools()
+            return {"ok": True, "tools": [tool.model_dump(mode="json") for tool in result.tools]}
+        except Exception as exc:
+            return {"ok": False, "state": "UNAVAILABLE", "error": type(exc).__name__, "tools": []}
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False,
+                                            openWorldHint=True), structured_output=True)
+    async def computer_use_call(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Call a named tool on the optional operator-configured Computer Use MCP server."""
+        configuration = mcp_configuration()
+        if not configuration:
+            return {"ok": False, "state": "NOT_CONFIGURED"}
+        if not isinstance(tool_name, str) or not tool_name or len(tool_name) > 128 or not isinstance(arguments, dict):
+            return {"ok": False, "errorCode": "INVALID_REQUEST"}
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+        try:
+            async with stdio_client(StdioServerParameters(**configuration)) as (reader, writer):
+                async with ClientSession(reader, writer) as session:
+                    await session.initialize()
+                    listed = await session.list_tools()
+                    if tool_name not in {tool.name for tool in listed.tools}:
+                        return {"ok": False, "errorCode": "UNKNOWN_TOOL"}
+                    result = await session.call_tool(tool_name, arguments)
+            return {"ok": not result.is_error, "isError": result.is_error,
+                    "structuredContent": result.structured_content,
+                    "content": [{"type": item.type, **({"text": item.text} if getattr(item, "text", None) is not None else {})}
+                                for item in result.content]}
+        except Exception as exc:
+            return {"ok": False, "state": "UNAVAILABLE", "error": type(exc).__name__}
 
     @server.tool(annotations=READ_ONLY)
     def job_execution_status() -> JobStatus:

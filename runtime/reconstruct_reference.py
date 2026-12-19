@@ -346,6 +346,8 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
         comp = "Reference reconstruction"
         timeline_end = sum(row["endFrame"] - row["startFrame"] for row in spec["segments"])
         actions = [{"op": "newProject"}, {"op": "saveAs", "path": str(project)},
+                   {"op": "setProjectColor", "workingSpace": "", "bitsPerChannel": 8,
+                    "linearizeWorkingSpace": False, "linearBlending": False},
                    {"op": "createComp", "name": comp, "width": video["width"], "height": video["height"],
                     "fps": float(rate), "duration": seconds(timeline_end)}]
         packaged = {}

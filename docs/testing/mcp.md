@@ -14,6 +14,8 @@ args = ["/abs/editor/runtime/mcp_server.py", "--job-root", "/abs/job"]
 
 Streamable HTTP는 환경의 `AAE_MCP_TOKEN`에 무작위 토큰을 넣고 아래로 시작한다. 동일한 토큰을 클라이언트의 `Authorization: Bearer <token>` 헤더에 설정한다.
 
+An optional Computer Use MCP can be exposed through `AAE_COMPUTER_USE_MCP` as JSON containing its `command`, optional `args`, `env`, and `cwd`. The editor MCP server then discovers its tools through `computer_use_list_tools` and invokes a named advertised tool through `computer_use_call`. This is independent of the standalone JSON command adapter configured by `AAE_COMPUTER_USE_COMMAND`. Neither surface is required for normal native Adobe or desktop-driver operation.
+
 ```sh
 python runtime/mcp_server.py --job-root /abs/job --transport streamable-http --port 8877
 ```

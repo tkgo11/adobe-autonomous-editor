@@ -5,7 +5,7 @@
     "baseline_premiere_handler_declarations": 52,
     "baseline_ae_case_declarations": 51,
     "premiere_handler_declarations": 63,
-    "ae_case_declarations": 58,
+    "ae_case_declarations": 59,
     "known_gap_groups": 15,
     "live_observed_native_declarations": 3,
     "offline_runtime_contracts": 9
@@ -6776,6 +6776,64 @@
       ],
       "expected_state_changes": [
         "Verify operation-specific effects of setParent in native state"
+      ],
+      "verification_strategy": "Independent state readback or artifact assertions",
+      "recovery_strategy": "Reconcile native state before any retry",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_BUT_HOST_PENDING",
+      "verification_status": "NOT_RUN",
+      "evidence": [
+        "Source declaration in runtime/ae_rpc.py"
+      ],
+      "remaining_limitations": [
+        "Host scenario and full operation-specific input/output contracts are pending"
+      ]
+    },
+    {
+      "id": "after-effects.extendscript.setProjectColor",
+      "version": 1,
+      "application": "After Effects",
+      "category": "project",
+      "name": "setProjectColor",
+      "introduced_since_baseline": true,
+      "supported_application_versions": {
+        "per_operation_certified": []
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "after-effects.extendscript"
+      ],
+      "permissions": [
+        "local_authorized_adobe_host",
+        "project_access"
+      ],
+      "native_api_references": [
+        "https://ae-scripting.docsforadobe.dev/"
+      ],
+      "alternative_execution_methods": [
+        "desktop_accessibility",
+        "adobe_scripting_where_available"
+      ],
+      "implementation_references": [
+        "runtime/ae_rpc.py#setProjectColor"
+      ],
+      "input_schema": {
+        "envelope_reference": "schemas/ae_action_plan.schema.json",
+        "known_required_fields": {}
+      },
+      "output_schema": {
+        "type": "object",
+        "operation_specific_schema_available": false
+      },
+      "preconditions": [
+        "compatible_host",
+        "authorized_target"
+      ],
+      "expected_state_changes": [
+        "Verify operation-specific effects of setProjectColor in native state"
       ],
       "verification_strategy": "Independent state readback or artifact assertions",
       "recovery_strategy": "Reconcile native state before any retry",
