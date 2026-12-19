@@ -2,6 +2,8 @@
 
 런타임 가상 환경에 `python -m pip install -r runtime/requirements-mcp.txt`로 공식 MCP Python SDK를 설치한다. 서버는 단일 작업 디렉터리에 연결되며 승인된 Premiere 조회, 실행 보고 요약 및 레지스트리를 제공한다.
 
+Use `find_capabilities` to search titles, IDs, application names and categories with a paged response. The default page is 20 entries (maximum 50). Read `editor://capabilities` for full contracts and limitations.
+
 Codex의 `config.toml` 예시에서 두 경로를 실제 절대 경로로 바꾼다.
 
 ```toml

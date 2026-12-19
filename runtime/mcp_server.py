@@ -128,6 +128,23 @@ def create_server(job: Path, control_port: int, project_guid: str | None = None)
         """Read the configured job's persisted plan status and operation count."""
         return _read_status(job)
 
+    @server.tool(annotations=READ_ONLY, structured_output=True)
+    def find_capabilities(query: str = "", offset: int = 0, limit: int = 20) -> dict[str, Any]:
+        """Find capability IDs by application, surface or name. Use the full registry for detailed contracts."""
+        if len(query) > 200 or offset < 0 or not 1 <= limit <= 50:
+            return {"ok": False, "errorCode": "INVALID_QUERY"}
+        registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
+        terms = query.casefold().split()
+        rows = []
+        for row in registry["capabilities"]:
+            searchable = " ".join(row[key] for key in ("id", "name", "application", "category")).casefold()
+            if all(term in searchable for term in terms):
+                rows.append(row)
+        fields = ("id", "name", "application", "implementation_status", "verification_status", "host_observations")
+        matches = [{key: row[key] for key in fields if key in row} for row in rows[offset:offset + limit]]
+        return {"ok": True, "total": len(rows), "matches": matches,
+                "nextOffset": offset + limit if offset + limit < len(rows) else None}
+
     @server.resource("editor://job/execution", mime_type="application/json")
     def job_execution_resource() -> str:
         """Persisted plan status for this server's configured job."""
