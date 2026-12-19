@@ -90,6 +90,7 @@ This skill ships a real local control plane under `runtime/`; do not treat the s
 - `runtime/transcribe.py` — optional local timestamped STT producing JSON/SRT/VTT.
 - `runtime/execute_plan.py` — mixed-engine action-plan executor with bounded retries, verification actions, and ordered per-operation fallbacks.
 - `runtime/review_packet.py` — representative rendered frames/contact sheet/waveform for multimodal review.
+- `runtime/reconstruct_reference.py` — local reference analysis, straight-cut inference, After Effects native candidate, and frame/audio comparison. For reference-driven work, follow [reference reconstruction](docs/testing/reference-reconstruction.md); preserve analysis and comparison receipts, distinguish observed evidence from hypotheses, and use the worst-frame ranges to drive visual/audio inspection and corrections.
 - `runtime/supervisor.py` — bounded broker/Premiere health recovery; use during long unattended jobs.
 - `scripts/qc.py` — delivery-spec-aware deterministic render QC.
 

@@ -10,11 +10,12 @@ import discover_hosts
 
 class HostDiscoveryTests(unittest.IsolatedAsyncioTestCase):
     def test_executable_discovery_does_not_certify_editing(self):
-        with patch.object(discover_hosts, "find_adobe_tool", side_effect=lambda name: "/fixture" if name == "premiere" else None), \
+        with patch.object(discover_hosts, "find_adobe_tools", side_effect=lambda name: ["/fixture", "/older"] if name == "premiere" else []), \
                 patch.object(discover_hosts, "product_version", return_value="26.5"):
             products = discover_hosts.inventory_installed()
         self.assertEqual(products["premiere"]["version"], "26.5")
         self.assertEqual(products["premiere"]["editingVerification"], "NOT_RUN")
+        self.assertEqual([row["path"] for row in products["premiere"]["installations"]], ["/fixture", "/older"])
         self.assertEqual(products["afterfx"]["discovery"], "NOT_AVAILABLE")
 
     async def test_failed_premiere_handshake_stops_feature_discovery(self):

@@ -87,18 +87,21 @@ JS_RUNTIME = r'''
     return projectIdentity();
   }
   function projectItem(spec, onlyComp){
-    var query=typeof spec==="string"?{name:spec}:typeof spec==="number"?{id:spec}:spec;
-    if(!query||(query.id===undefined&&!query.name))throw new Error("Project item identity required");
+    var wantedName, wantedId;
+    if(typeof spec==="string")wantedName=spec;
+    else if(typeof spec==="number")wantedId=spec;
+    else if(spec){wantedName=spec.name;wantedId=spec.id;}
+    if(wantedId===undefined&&!wantedName)throw new Error("Project item identity required");
     var found=null;
     for(var i=1;i<=app.project.numItems;i++){
       var x=app.project.item(i);
       if(onlyComp&&!(x instanceof CompItem))continue;
-      if(query.id!==undefined&&x.id!==query.id)continue;
-      if(query.name!==undefined&&x.name!==query.name)continue;
-      if(found)throw new Error("Ambiguous "+(onlyComp?"composition":"project item")+": "+query.name);
+      if(wantedId!==undefined&&x.id!==wantedId)continue;
+      if(wantedName!==undefined&&x.name!==wantedName)continue;
+      if(found)throw new Error("Ambiguous "+(onlyComp?"composition":"project item")+": "+wantedName);
       found=x;
     }
-    if(!found)throw new Error((onlyComp?"Composition":"Project item")+" not found");
+    if(!found)throw new Error((onlyComp?"Composition":"Project item")+" not found: "+(wantedName||wantedId));
     return found;
   }
   function comp(spec){return projectItem(spec,true);}
@@ -111,7 +114,10 @@ JS_RUNTIME = r'''
         var effect=effects.property(j);
         names.push({name:effect.name,matchName:effect.matchName,enabled:effect.enabled});
       }
-      layers.push({id:l.id,index:i,name:l.name,inPoint:l.inPoint,outPoint:l.outPoint,startTime:l.startTime,enabled:l.enabled,parentId:l.parent?l.parent.id:null,effects:names});
+      var src=l.source;
+      layers.push({id:l.id,index:i,name:l.name,inPoint:l.inPoint,outPoint:l.outPoint,startTime:l.startTime,
+        enabled:l.enabled,parentId:l.parent?l.parent.id:null,effects:names,
+        sourceId:src?src.id:null,sourcePath:src&&src.file?src.file.fsName:null});
     }
     return {id:c.id,name:c.name,width:c.width,height:c.height,pixelAspect:c.pixelAspect,duration:c.duration,frameDuration:c.frameDuration,layers:layers};
   }

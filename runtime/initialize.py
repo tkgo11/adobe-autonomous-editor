@@ -64,7 +64,9 @@ def sha256(path: Path):
 async def controller_call(secret, op, timeout=4, uri="ws://127.0.0.1:8766"):
     try:
         from rpc_client import call as ws_call
-        return await ws_call(uri, secret, op, {}, timeout, open_timeout=2, close_timeout=1)
+        # Windows loopback can take about two seconds to report an unused port.
+        # A shorter timeout masks CONNECTION_REFUSED and suppresses a safe start.
+        return await ws_call(uri, secret, op, {}, timeout, open_timeout=5, close_timeout=1)
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 
@@ -386,8 +388,11 @@ def main():
         crafting_install["requested"] = True
     crafting = {}
     for app in CRAFTING_APPS:
-        path = discover_crafting_app(app, global_dir)
-        crafting[app] = probe_crafting_app(app, path)
+        if ns.editor_priority == "adobe-only":
+            crafting[app] = {"available": False, "path": None, "skipped": "adobe-only policy"}
+        else:
+            path = discover_crafting_app(app, global_dir)
+            crafting[app] = probe_crafting_app(app, path)
     crafting_ready = all(crafting[app].get("available") for app in CRAFTING_APPS)
     crafting_any = any(crafting[app].get("available") for app in CRAFTING_APPS)
     # Crafting-first initialization records missing roles but does not start an

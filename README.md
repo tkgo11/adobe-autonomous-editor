@@ -54,6 +54,8 @@ python runtime\crafting_apps.py install --state-dir "$env:USERPROFILE\.adobe-aut
 
 To retain the old Adobe-only behavior for a specific job, initialize it with `--editor-priority adobe-only` or pass `-EditorPriority adobe-only` to `scripts/initialize_job.ps1`.
 
+For a supplied reference video, the [reference reconstruction workflow](docs/testing/reference-reconstruction.md) can infer straight cuts from local source media, generate missing-shot specifications, build an editable candidate, and compare renders frame by frame on a common grid.
+
 For project-only installation, manual Git installation, updates, uninstalling, verification, macOS/Linux skill discovery, and troubleshooting, see **[INSTALL.md](INSTALL.md)**.
 
 The package also includes `agents/openai.yaml`, so Codex can show a human-friendly skill name, description, and default invocation prompt.
@@ -68,6 +70,8 @@ The package now has four layers:
 4. **Executable runtime (`runtime/`)** — real Premiere RPC, After Effects action-plan RPC, Windows UIA/macOS Accessibility fallback, source inventory, plan execution, and render-review tooling.
 
 ## Executable control plane
+
+Run `python runtime/discover_hosts.py --include-artifacts` to inventory executable versions and installed plugin, extension, script and preset files. Use `--probe-after-effects --all-ae-pages` or `--premiere-secret-file <path>` to add live native catalogs when those surfaces are available. File discovery does not verify that the host loads an artifact or can control it.
 
 ```text
 AI agent / runtime/execute_plan.py

@@ -14,6 +14,7 @@ BASELINE = "491d39d30d0a7fb6eacbb1df631a4dbe0af98a2a"
 OUTPUT = ROOT / "docs/audit/capability-registry.json"
 PREMIERE = "templates/premiere-uxp/index.js"
 AFTER_EFFECTS = "runtime/ae_rpc.py"
+WINDOWS_AE_CATALOG_EVIDENCE = {"projectInfo", "listEffects", "listFonts"}
 sys.path.insert(0, str(ROOT / "runtime"))
 from operation_contracts import AFTER_EFFECTS_FIELDS, OPERATION_FIELDS, PREMIERE_READS
 
@@ -79,6 +80,10 @@ def host_entries(application, surface, path, parse, field_contracts, read_operat
             "evidence": [f"Source declaration in {path}"],
             "remaining_limitations": ["Host scenario and full operation-specific input/output contracts are pending"],
         })
+        if surface == "after-effects.extendscript" and operation in WINDOWS_AE_CATALOG_EVIDENCE:
+            caps[-1]["host_observations"] = [{"platform": "Windows", "host_build": "27.0.1x10",
+                                              "scenario": "read_only_catalog", "result": "PASS",
+                                              "evidence": "docs/audit/windows-production-verification.md"}]
     return len(before), caps
 
 
@@ -96,6 +101,7 @@ def gap_entries():
         "adobe.dynamic_link": ("Adobe Dynamic Link", "integration", "End-to-end editable linked projects and render verification"),
         "desktop.semantic_visual": ("Adobe desktop", "interaction", "Application menu graph, visual detection and semantic verification"),
         "media-intelligence.multimodal": ("Media intelligence", "analysis", "ML scene, semantic, audio and speaker analysis"),
+        "production.reference_general": ("Production orchestration", "workflow", "General reference reconstruction of effects, transforms, graphics, and multitrack audio"),
         "production.autonomous": ("Production orchestration", "workflow", "Brief-to-delivery, creative review and adaptive repair"),
         "mcp.mutation": ("MCP", "integration", "Unified mutation tools, cancellation and secure authorized remote service"),
     }
@@ -132,6 +138,8 @@ def runtime_entries():
          "runtime/produce_single_camera.py", "tests/test_produce_single_camera.py", "Reopen editable project and verify timeline and decode deliverable"),
         ("filmcraft.workflow.multi-cut", "FilmCraft", "workflow", "Multi-segment linked cut list with dissolves and validated render",
          "runtime/produce_multicut.py", "tests/test_produce_multicut.py", "Reopen editable project and verify every segment range, transition and decoded deliverable"),
+        ("runtime.reference.measure", "Production", "analysis", "Frame-grid cut inference, source matching and audiovisual comparison",
+         "runtime/reconstruct_reference.py", "tests/test_reconstruct_reference.py", "Decode real footage and check shot timing, missing sources, frame and audio errors"),
     ]
     entries = []
     for capability_id, app, group, name, implementation, test, verification in verified:
@@ -152,6 +160,23 @@ def runtime_entries():
             "evidence": [test, "docs/audit/final-review.md"],
             "remaining_limitations": ["Evidence is scoped to the named regression or production scenario"],
         })
+    entries.append({
+        "id": "after-effects.workflow.reference-cut", "version": 1, "application": "After Effects",
+        "category": "workflow", "name": "Editable native reference straight cut",
+        "supported_application_versions": {"per_operation_certified": []},
+        "operating_systems": ["Windows", "macOS"], "dependencies": ["after-effects.extendscript", "FFmpeg"],
+        "permissions": ["local_authorized_adobe_host", "project_access"],
+        "native_api_references": ["https://ae-scripting.docsforadobe.dev/"], "alternative_execution_methods": [],
+        "implementation_references": ["runtime/reconstruct_reference.py#native_cut"],
+        "input_schema": {"contract_reference": "schemas/edit_spec.schema.json"},
+        "output_schema": {"type": "object"}, "preconditions": ["clean AE project", "compatible output module template"],
+        "expected_state_changes": ["An editable AEP and decoded render are written under the job"],
+        "verification_strategy": "Verify layer timing and source identity after reopen and compare decoded render",
+        "recovery_strategy": "Reconcile the current project and preserved receipts before a new attempt",
+        "test_references": [], "implementation_status": "IMPLEMENTED_BUT_HOST_PENDING", "verification_status": "NOT_RUN",
+        "evidence": ["docs/testing/reference-reconstruction.md"],
+        "remaining_limitations": ["Native end-to-end verification pending; direct same-speed hard cuts only"],
+    })
     return entries
 
 
@@ -175,7 +200,9 @@ def main():
         "schema_version": 1,
         "baseline": BASELINE,
         "counts": {"baseline_premiere_handler_declarations": premiere_before, "baseline_ae_case_declarations": ae_before,
-                   "premiere_handler_declarations": len(premiere), "ae_case_declarations": len(ae), "known_gap_groups": len(gaps), "offline_runtime_contracts": len(runtime)},
+                   "premiere_handler_declarations": len(premiere), "ae_case_declarations": len(ae), "known_gap_groups": len(gaps),
+                   "live_observed_native_declarations": sum(bool(row.get("host_observations")) for row in premiere + ae),
+                   "offline_runtime_contracts": sum(row["verification_status"] == "PASS_OFFLINE" for row in runtime)},
         "scope": "Tracked native declarations and known gap groups; user feature universe is still unbounded by host evidence",
         "advertised_external_catalog": "docs/audit/crafting-advertised-capabilities.json",
         "capabilities": premiere + ae + runtime + gaps,

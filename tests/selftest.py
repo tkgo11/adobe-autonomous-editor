@@ -1101,13 +1101,23 @@ def main():
             try:
                 time.sleep(0.5)
                 asyncio.run(broker_roundtrip(pport, cport, secret))
+                deadline = time.monotonic() + 5
+                state = {}
+                while time.monotonic() < deadline:
+                    try:
+                        state = json.loads(state_path.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        pass
+                    if state.get("forwarded_requests", 0) >= 1:
+                        break
+                    time.sleep(0.05)
             finally:
                 broker.terminate()
                 try:
                     broker.wait(timeout=3)
                 except subprocess.TimeoutExpired:
                     broker.kill()
-            state = json.loads(state_path.read_text())
+                    broker.wait(timeout=3)
             check(state.get("pid") and state.get("control_port") == cport, "broker state file incomplete")
             check(state.get("forwarded_requests", 0) >= 1, "forwarded request not recorded in state")
         except ImportError:

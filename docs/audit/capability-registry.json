@@ -6,8 +6,9 @@
     "baseline_ae_case_declarations": 51,
     "premiere_handler_declarations": 63,
     "ae_case_declarations": 58,
-    "known_gap_groups": 14,
-    "offline_runtime_contracts": 8
+    "known_gap_groups": 15,
+    "live_observed_native_declarations": 3,
+    "offline_runtime_contracts": 9
   },
   "scope": "Tracked native declarations and known gap groups; user feature universe is still unbounded by host evidence",
   "advertised_external_catalog": "docs/audit/crafting-advertised-capabilities.json",
@@ -5139,6 +5140,15 @@
       ],
       "remaining_limitations": [
         "Host scenario and full operation-specific input/output contracts are pending"
+      ],
+      "host_observations": [
+        {
+          "platform": "Windows",
+          "host_build": "27.0.1x10",
+          "scenario": "read_only_catalog",
+          "result": "PASS",
+          "evidence": "docs/audit/windows-production-verification.md"
+        }
       ]
     },
     {
@@ -5193,6 +5203,15 @@
       ],
       "remaining_limitations": [
         "Host scenario and full operation-specific input/output contracts are pending"
+      ],
+      "host_observations": [
+        {
+          "platform": "Windows",
+          "host_build": "27.0.1x10",
+          "scenario": "read_only_catalog",
+          "result": "PASS",
+          "evidence": "docs/audit/windows-production-verification.md"
+        }
       ]
     },
     {
@@ -5481,6 +5500,15 @@
       ],
       "remaining_limitations": [
         "Host scenario and full operation-specific input/output contracts are pending"
+      ],
+      "host_observations": [
+        {
+          "platform": "Windows",
+          "host_build": "27.0.1x10",
+          "scenario": "read_only_catalog",
+          "result": "PASS",
+          "evidence": "docs/audit/windows-production-verification.md"
+        }
       ]
     },
     {
@@ -7550,6 +7578,113 @@
       ]
     },
     {
+      "id": "runtime.reference.measure",
+      "version": 1,
+      "application": "Production",
+      "category": "analysis",
+      "name": "Frame-grid cut inference, source matching and audiovisual comparison",
+      "supported_application_versions": {},
+      "operating_systems": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Python runtime"
+      ],
+      "permissions": [
+        "authorized local job and source access"
+      ],
+      "native_api_references": [
+        "docs/audit/capability-discovery.md"
+      ],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/reconstruct_reference.py"
+      ],
+      "input_schema": {
+        "contract_reference": "runtime/reconstruct_reference.py"
+      },
+      "output_schema": {
+        "type": "object",
+        "contract_reference": "tests/test_reconstruct_reference.py"
+      },
+      "preconditions": [
+        "compatible runtime dependencies",
+        "explicitly authorized inputs"
+      ],
+      "expected_state_changes": [
+        "Decode real footage and check shot timing, missing sources, frame and audio errors"
+      ],
+      "verification_strategy": "Decode real footage and check shot timing, missing sources, frame and audio errors",
+      "recovery_strategy": "Check preserved evidence and reconcile partial execution before retry",
+      "test_references": [
+        "tests/test_reconstruct_reference.py"
+      ],
+      "implementation_status": "IMPLEMENTED_AND_OFFLINE_VERIFIED",
+      "verification_status": "PASS_OFFLINE",
+      "evidence": [
+        "tests/test_reconstruct_reference.py",
+        "docs/audit/final-review.md"
+      ],
+      "remaining_limitations": [
+        "Evidence is scoped to the named regression or production scenario"
+      ]
+    },
+    {
+      "id": "after-effects.workflow.reference-cut",
+      "version": 1,
+      "application": "After Effects",
+      "category": "workflow",
+      "name": "Editable native reference straight cut",
+      "supported_application_versions": {
+        "per_operation_certified": []
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "after-effects.extendscript",
+        "FFmpeg"
+      ],
+      "permissions": [
+        "local_authorized_adobe_host",
+        "project_access"
+      ],
+      "native_api_references": [
+        "https://ae-scripting.docsforadobe.dev/"
+      ],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/reconstruct_reference.py#native_cut"
+      ],
+      "input_schema": {
+        "contract_reference": "schemas/edit_spec.schema.json"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "preconditions": [
+        "clean AE project",
+        "compatible output module template"
+      ],
+      "expected_state_changes": [
+        "An editable AEP and decoded render are written under the job"
+      ],
+      "verification_strategy": "Verify layer timing and source identity after reopen and compare decoded render",
+      "recovery_strategy": "Reconcile the current project and preserved receipts before a new attempt",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_BUT_HOST_PENDING",
+      "verification_status": "NOT_RUN",
+      "evidence": [
+        "docs/testing/reference-reconstruction.md"
+      ],
+      "remaining_limitations": [
+        "Native end-to-end verification pending; direct same-speed hard cuts only"
+      ]
+    },
+    {
       "id": "premiere.production_collaboration",
       "version": 1,
       "application": "Premiere Pro",
@@ -7919,6 +8054,37 @@
       "evidence": [],
       "remaining_limitations": [
         "ML scene, semantic, audio and speaker analysis"
+      ]
+    },
+    {
+      "id": "production.reference_general",
+      "version": 1,
+      "application": "Production orchestration",
+      "category": "workflow",
+      "name": "General reference reconstruction of effects, transforms, graphics, and multitrack audio",
+      "supported_application_versions": {},
+      "operating_systems": [],
+      "dependencies": [],
+      "permissions": [],
+      "native_api_references": [
+        "docs/audit/capability-discovery.md"
+      ],
+      "alternative_execution_methods": [
+        "See capability discovery and scope-specific source references"
+      ],
+      "implementation_references": [],
+      "input_schema": null,
+      "output_schema": null,
+      "preconditions": [],
+      "expected_state_changes": [],
+      "verification_strategy": "Requires a concrete executable contract",
+      "recovery_strategy": null,
+      "test_references": [],
+      "implementation_status": "NOT_IMPLEMENTED",
+      "verification_status": "NOT_RUN",
+      "evidence": [],
+      "remaining_limitations": [
+        "General reference reconstruction of effects, transforms, graphics, and multitrack audio"
       ]
     },
     {
