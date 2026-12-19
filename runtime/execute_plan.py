@@ -11,53 +11,35 @@ from __future__ import annotations
 import argparse
 import asyncio
 import errno
+import hashlib
 import json
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
 
 from ae_rpc import compile_jsx, dispatch as ae_dispatch
 from broker_util import start_broker
-from crafting_apps import run_cli as run_crafting_cli
+from crafting_apps import matches_trusted_cli, run_cli as run_crafting_cli
+from managed_release import job_machine_state, sha256_file
 from desktop_driver import run_steps
-from platform_support import launch_application, upia_install_command
+from execution_journal import Journal, atomic_report, operation_records
+from operation_contracts import (
+    EVIDENCE_ENGINES, assertion_results, canonical_json, is_read_only, validate_plan, verification_actions,
+)
+from package_bridge import package as package_premiere_bridge
+from platform_support import find_adobe_tool, find_upia, launch_application, upia_install_command
 from rpc_client import call as ws_call
 from toolchain import restore_media_path
 from transcription_runtime import ensure_transcription_runtime
 
 
 def minimal_plan_check(plan):
-    """Structural fallback when the jsonschema package/schema is unavailable."""
-    if not isinstance(plan, dict) or not isinstance(plan.get("actions"), list):
-        raise SystemExit("Invalid plan: expected a JSON object with an 'actions' array")
-    def check_action(action, location):
-        if not isinstance(action, dict) or "engine" not in action:
-            raise SystemExit(f"Invalid plan: {location} must be an object with an 'engine' field")
-        engine = action.get("engine")
-        if engine == "shell":
-            argv = action.get("argv")
-            if not isinstance(argv, list) or not argv or not all(isinstance(value, str) for value in argv):
-                raise SystemExit(f"Invalid plan: shell {location} requires a non-empty string-only argv array")
-        if engine in {"filmcraft", "effectcraft"}:
-            argv = action.get("argv")
-            if not isinstance(argv, list) or not argv or not all(
-                isinstance(value, (str, int, float)) and not isinstance(value, bool) for value in argv
-            ):
-                raise SystemExit(f"Invalid plan: {engine} {location} requires a non-empty argv array")
-        verify = action.get("verify")
-        checks = verify if isinstance(verify, list) else [verify] if verify is not None else []
-        for index, check in enumerate(checks):
-            check_action(check, f"{location}.verify[{index}]")
-        fallbacks = action.get("fallbacks", [])
-        if not isinstance(fallbacks, list):
-            raise SystemExit(f"Invalid plan: {location}.fallbacks must be an array")
-        for index, fallback in enumerate(fallbacks):
-            check_action(fallback, f"{location}.fallbacks[{index}]")
-
-    for i, action in enumerate(plan["actions"]):
-        check_action(action, f"action[{i}]")
+    """Run the built-in validation, including when jsonschema is unavailable."""
+    validate_plan(plan)
 
 
 def load_plan(plan_path: Path, skill: Path):
@@ -65,14 +47,13 @@ def load_plan(plan_path: Path, skill: Path):
         plan = json.loads(plan_path.read_text(encoding="utf-8"))
     except Exception as exc:
         raise SystemExit(f"Could not read plan {plan_path}: {exc}")
+    minimal_plan_check(plan)
     schema_path = skill / "schemas/execution_plan.schema.json"
     if not schema_path.exists():
-        minimal_plan_check(plan)
         return plan
     try:
         import jsonschema
     except ImportError:
-        minimal_plan_check(plan)
         return plan
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     errors = sorted(
@@ -89,14 +70,14 @@ def load_plan(plan_path: Path, skill: Path):
 
 
 def premiere_needs_activation(result: dict) -> bool:
-    if result.get("ok"):
+    if result.get("ok") or result.get("outcome") == "UNKNOWN_OUTCOME":
         return False
     error = str(result.get("error") or "").lower()
-    if result.get("activationRequired"):
+    if result.get("activationRequired") or result.get("errorCode") == "CONNECTION_REFUSED":
         return True
     return any(marker in error for marker in (
         "premiere bridge is not connected", "broker unavailable",
-        "connection refused", "connect call failed", "timed out",
+        "connection refused", "connect call failed",
         "actively refused", "remote computer refused",
         "winerror 10061", "winerror 1225",
     ))
@@ -141,7 +122,7 @@ def _walk_actions(actions):
             yield from _walk_actions(fallbacks)
 
 
-def validate_editor_policy(plan: dict, initialized_policy: str) -> str:
+def validate_editor_policy(plan: dict, initialized_policy: str, *, allow_shell=False) -> str:
     """Require the plan to stay within the policy recorded at initialization."""
     if initialized_policy not in {"crafting-first", "adobe-only"}:
         raise SystemExit("Execution requires an initialized editor policy in capability_matrix.json or init_state.json")
@@ -153,19 +134,22 @@ def validate_editor_policy(plan: dict, initialized_policy: str) -> str:
     if initialized_policy == "adobe-only":
         violations = [
             action.get("engine") for action in _walk_actions(plan.get("actions", []))
-            if action.get("engine") in {"filmcraft", "effectcraft"}
+            if action.get("engine") in {"filmcraft", "effectcraft", "shell"}
         ]
         if violations:
             engines = ", ".join(sorted(set(violations)))
-            raise SystemExit(f"Adobe-only policy forbids Crafting Apps actions: {engines}")
+            raise SystemExit(f"Adobe-only policy forbids these engines: {engines}")
+    if not allow_shell and any(action.get("engine") == "shell" for action in _walk_actions(plan.get("actions", []))):
+        raise SystemExit("Local shell actions require operator authorization with --allow-shell")
     return initialized_policy
 
 
 class Executor:
-    def __init__(self, job: Path, skill: Path, control_uri: str):
+    def __init__(self, job: Path, skill: Path, control_uri: str, *, allow_shell=False):
         self.job = job
         self.skill = skill
         self.control_uri = control_uri
+        self.allow_shell = allow_shell
         self.secret = (job / "runtime/bridge-secret.txt").read_text(encoding="utf-8").strip()
         self.env = json.loads((job / "analysis/environment.json").read_text(encoding="utf-8"))
         self.capabilities = _read_json(job / "plans/capability_matrix.json")
@@ -174,9 +158,9 @@ class Executor:
             ((self.capabilities.get("routing") or {}).get("policy"))
             or self.init_state.get("editor_priority")
         )
-        state_dir = self.init_state.get("machine_state_dir")
-        self.bridge_marker = Path(state_dir) / "premiere-bridge-install.json" if state_dir else None
-        restore_media_path(self.env)
+        self.machine_state = job_machine_state(job)
+        self.bridge_marker = self.machine_state / "premiere-bridge-install.json" if self.machine_state else None
+        restore_media_path(self.env, job)
 
     def bridge_marker_matches(self, package_hash: str | None) -> bool:
         if not self.bridge_marker or not package_hash:
@@ -207,42 +191,45 @@ class Executor:
             )
             step = {
                 "op": op, "ok": install.returncode == 0,
-                "returncode": install.returncode, "stdout": install.stdout[-4000:],
+                "returncode": install.returncode, "packageSha256": package_hash, "stdout": install.stdout[-4000:],
                 "stderr": install.stderr[-4000:],
             }
-            if install.returncode == 0 and package_hash:
-                try:
-                    self.persist_bridge_marker(package_hash, ccx)
-                except Exception as exc:
-                    step["marker_error"] = str(exc)
+            step["verified"] = False
             return step
         except Exception as exc:
             return {"op": op, "ok": False, "error": str(exc)}
 
-    def activate_premiere_fallback(self, timeout: float = 60) -> dict:
-        """Prepare Premiere only when a selected fallback actually needs it."""
-        recovery = {"ok": False, "attempted": True, "steps": []}
-        tools = self.env.get("tools") or {}
-        premiere = tools.get("premiere")
+    def activate_premiere_fallback(self, timeout: float = 60, *, start_new_broker=False) -> dict:
+        """Prepare Premiere using current host discovery and a freshly built local bridge."""
+        premiere = find_adobe_tool("premiere")
         if not premiere:
-            recovery["error"] = "Premiere Pro is not installed"
-            return recovery
+            return {"ok": False, "attempted": True, "steps": [], "error": "Premiere Pro is not installed"}
+        try:
+            template = self.skill / "templates/premiere-uxp"
+            version = _read_json(template / "manifest.json").get("version")
+            if not isinstance(version, str) or not version:
+                raise ValueError("Trusted Premiere bridge manifest is missing its version")
+            with tempfile.TemporaryDirectory(prefix="aae-premiere-bridge-") as stage:
+                _, ccx = package_premiere_bridge(template, Path(stage).resolve(strict=True), self.secret)
+                package_hash = sha256_file(ccx)
+                return self._activate_premiere(premiere, find_upia(), ccx, package_hash, version, timeout, start_new_broker)
+        except (OSError, ValueError) as exc:
+            return {"ok": False, "attempted": True, "steps": [], "error": str(exc)}
 
-        ccx = self.job / "runtime/com.autonomous-editor.bridge.ccx"
-        upia = tools.get("upia")
-        install_capability = ((self.capabilities.get("premiere") or {}).get("uxp_install") or {})
-        package_hash = install_capability.get("package_sha256")
-        bridge_ready = bool(install_capability.get("ok")) or self.bridge_marker_matches(package_hash)
+    def _activate_premiere(self, premiere, upia, ccx, package_hash, version, timeout, start_new_broker):
+        recovery = {"ok": False, "attempted": True, "steps": []}
+        bridge_ready = self.bridge_marker_matches(package_hash)
         if bridge_ready:
             recovery["steps"].append({"op": "install_bridge", "ok": True, "reused": True})
         else:
             recovery["steps"].append(self.install_premiere_bridge(upia, ccx, package_hash, timeout))
 
-        try:
-            process = start_broker(self.skill, self.job, control_uri=self.control_uri)
-            recovery["steps"].append({"op": "start_broker", "ok": True, "pid": process.pid})
-        except Exception as exc:
-            recovery["steps"].append({"op": "start_broker", "ok": False, "error": str(exc)})
+        if start_new_broker:
+            try:
+                process = start_broker(self.skill, self.job, control_uri=self.control_uri)
+                recovery["steps"].append({"op": "start_broker", "ok": True, "pid": process.pid})
+            except (OSError, ValueError, RuntimeError) as exc:
+                recovery["steps"].append({"op": "start_broker", "ok": False, "error": str(exc)})
         try:
             launch_application(premiere)
             recovery["steps"].append({"op": "launch_premiere", "ok": True})
@@ -258,10 +245,16 @@ class Executor:
         while time.time() < deadline:
             try:
                 ping = asyncio.run(ws_call(self.control_uri, self.secret, "ping", {}, 4, open_timeout=2, close_timeout=1))
-                if ping.get("ok"):
+                details = ping.get("result")
+                if (ping.get("ok") is True and ping.get("bridgeProtocol") == 2 and isinstance(details, dict)
+                        and details.get("pong") is True and details.get("bridgeVersion") == version):
                     recovery.update({"ok": True, "probe": ping})
+                    try:
+                        self.persist_bridge_marker(package_hash, ccx)
+                    except OSError as exc:
+                        recovery["marker_error"] = str(exc)
                     return recovery
-                last_error = ping.get("error")
+                last_error = ping.get("error") or f"Bridge must return pong for version {version}"
             except Exception as exc:
                 last_error = str(exc)
             if repair_at is not None and not repair_attempted and time.time() >= repair_at:
@@ -280,18 +273,20 @@ class Executor:
         recovery["error"] = last_error or "Premiere bridge did not connect before timeout"
         return recovery
 
-    def primitive(self, a):
+    def primitive(self, a, *, allow_activation=True):
         engine = a.get("engine")
         if engine in {"filmcraft", "effectcraft"}:
             tool_key = f"{engine}_cli"
             executable = (self.env.get("tools") or {}).get(tool_key)
             if not executable:
-                return {"ok": False, "error": f"{engine}-cli executable unavailable"}
+                return {"ok": False, "outcome": "NOT_DISPATCHED", "error": f"{engine}-cli executable unavailable"}
             argv = a.get("argv")
             if not isinstance(argv, list) or not argv or not all(
                 isinstance(x, (str, int, float)) and not isinstance(x, bool) for x in argv
             ):
-                return {"ok": False, "error": f"{engine} action requires a non-empty argv array"}
+                return {"ok": False, "outcome": "NOT_DISPATCHED", "error": f"{engine} action requires a non-empty argv array"}
+            if not matches_trusted_cli(engine, executable, self.machine_state):
+                return {"ok": False, "outcome": "NOT_DISPATCHED", "error": f"{engine}-cli path is not a verified managed executable or the current PATH selection"}
             return run_crafting_cli(
                 executable,
                 [str(x) for x in argv],
@@ -301,47 +296,88 @@ class Executor:
 
         if engine == "premiere":
             timeout = float(a.get("timeout", 90))
+            op = "projectState" if a["op"] == "getProjectState" else a["op"]
             try:
-                first = asyncio.run(ws_call(self.control_uri, self.secret, a.get("op"), a.get("args", {}), timeout))
+                first = asyncio.run(ws_call(self.control_uri, self.secret, op, a.get("args", {}), timeout))
             except Exception as exc:
+                refused = premiere_connection_exception(exc)
                 first = {
                     "ok": False, "error": str(exc),
                     "exceptionType": type(exc).__name__,
-                    "activationRequired": premiere_connection_exception(exc),
+                    "outcome": "NOT_DISPATCHED" if refused else "UNKNOWN_OUTCOME",
+                    "activationRequired": refused,
+                    "errorCode": "CONNECTION_REFUSED" if refused else "TRANSPORT_ERROR",
                 }
-            if first.get("ok"):
+            if not allow_activation or not premiere_needs_activation(first):
                 return first
-            if not premiere_needs_activation(first):
+            if first.get("outcome") != "NOT_DISPATCHED" and not is_read_only(a):
                 return first
-            activation = self.activate_premiere_fallback(min(timeout, 90))
+            activation = self.activate_premiere_fallback(
+                min(timeout, 90), start_new_broker=first.get("errorCode") == "CONNECTION_REFUSED",
+            )
             if not activation.get("ok"):
                 return {**first, "adobeActivation": activation}
             try:
-                result = asyncio.run(ws_call(self.control_uri, self.secret, a.get("op"), a.get("args", {}), timeout))
-                result["adobeActivation"] = activation
-                return result
+                result = asyncio.run(ws_call(self.control_uri, self.secret, op, a.get("args", {}), timeout))
+                return {**result, "adobeActivation": activation}
             except Exception as exc:
-                return {"ok": False, "error": str(exc), "adobeActivation": activation}
+                refused = premiere_connection_exception(exc)
+                return {
+                    "ok": False, "error": str(exc), "adobeActivation": activation,
+                    "outcome": "NOT_DISPATCHED" if refused else "UNKNOWN_OUTCOME",
+                }
 
         if engine == "after_effects":
-            payload = {"undoGroup": a.get("undoGroup", "Autonomous Editor"), "actions": a.get("actions", [a.get("action")])}
-            if not all(payload["actions"]):
-                return {"ok": False, "error": "After Effects action missing"}
-            tmp = self.job / "temp"; tmp.mkdir(exist_ok=True)
+            payload = {
+                "undoGroup": a.get("undoGroup", "Autonomous Editor"),
+                "actions": a.get("actions", [a.get("action")]),
+                "jobRoot": str(self.job.resolve()),
+            }
+            if a.get("expectedProjectPath") is not None:
+                payload["expectedProjectPath"] = a["expectedProjectPath"]
+            afterfx = find_adobe_tool("afterfx")
+            if not afterfx:
+                return {"ok": False, "outcome": "NOT_DISPATCHED", "error": "After Effects executable unavailable"}
+            tmp = self.job / "temp"
+            tmp.mkdir(exist_ok=True)
             result = tmp / f"ae-exec-{uuid.uuid4().hex}.json"
             jsx = tmp / f"ae-exec-{uuid.uuid4().hex}.jsx"
-            jsx.write_text(compile_jsx(payload, result), encoding="utf-8")
-            afterfx = (self.env.get("tools") or {}).get("afterfx")
-            if not afterfx:
-                return {"ok": False, "error": "After Effects executable unavailable"}
+            try:
+                jsx.write_text(compile_jsx(payload, result), encoding="utf-8")
+            except (ValueError, OSError) as exc:
+                return {"ok": False, "outcome": "NOT_DISPATCHED", "error": str(exc)}
             return ae_dispatch(afterfx, jsx, result, float(a.get("timeout", 120)))
+
+        if engine == "artifact":
+            path = job_path(self.job, a["path"])
+            if path.is_relative_to(self.job / "runtime"):
+                return {"ok": False, "error": "Runtime files are not job artifacts"}
+            try:
+                initial = path.stat()
+            except FileNotFoundError:
+                return {"ok": True, "path": str(path), "exists": False}
+            if not stat.S_ISREG(initial.st_mode):
+                return {"ok": False, "error": f"Expected a regular artifact: {path}"}
+            with path.open("rb") as handle:
+                row = {"ok": True, "path": str(path), "exists": True, "size": initial.st_size}
+                if a.get("format") == "json":
+                    raw = handle.read(16 * 1024 * 1024 + 1)
+                    if len(raw) > 16 * 1024 * 1024:
+                        return {"ok": False, "error": f"JSON artifact exceeds 16 MiB: {path}"}
+                    row["data"] = json.loads(raw)
+                    handle.seek(0)
+                if a.get("sha256") or a.get("durable", True):
+                    row["sha256"] = hash_stream(handle)
+            if file_signature(path) != signature(initial):
+                return {"ok": False, "error": f"Artifact changed during inspection: {path}"}
+            return row
 
         if engine == "desktop":
             rows = run_steps(a.get("steps", []))
             return {"ok": all(x.get("ok") for x in rows), "results": rows}
 
         if engine == "analysis":
-            out = Path(a.get("out", self.job / "analysis" / (Path(a["media"]).stem + ".analysis.json")))
+            out = evidence_paths(self.job, engine, a)[0]
             cmd = [sys.executable, str(self.skill / "runtime/analyze_media.py"), a["media"], "--out", str(out), "--environment", str(self.job / "analysis/environment.json")]
             if a.get("sceneThreshold") is not None:
                 cmd += ["--scene-threshold", str(a["sceneThreshold"])]
@@ -359,7 +395,7 @@ class Executor:
             )
             if not dependency.get("ok") and backend == "faster-whisper":
                 return {"ok": False, "error": "could not provision local transcription runtime", "dependency": dependency}
-            out_dir = Path(a.get("outDir", self.job / "analysis" / (Path(a["media"]).stem + "-transcript")))
+            out_dir = evidence_paths(self.job, engine, a)[0].parent
             cmd = [sys.executable, str(self.skill / "runtime/transcribe.py"), a["media"], "--out-dir", str(out_dir), "--model", str(a.get("model", "large-v3"))]
             for flag, key in [("--language", "language"), ("--device", "device"), ("--compute-type", "computeType"), ("--backend", "backend")]:
                 if a.get(key) is not None:
@@ -368,17 +404,19 @@ class Executor:
             return {"ok": p.returncode == 0, "returncode": p.returncode, "stdout": p.stdout, "stderr": p.stderr, "outDir": str(out_dir), "dependency": dependency}
 
         if engine == "qc":
-            out = Path(a.get("out", self.job / "qc" / (Path(a["media"]).name + ".json")))
+            out = evidence_paths(self.job, engine, a)[0]
             cmd = [sys.executable, str(self.skill / "scripts/qc.py"), a["media"], "--out", str(out), "--environment", str(self.job / "analysis/environment.json")]
             if a.get("spec"):
                 cmd += ["--spec", str(a["spec"])]
             if a.get("strict"):
                 cmd += ["--strict"]
+            if a.get("captions"):
+                cmd += ["--captions", str(a["captions"])]
             p = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=float(a.get("timeout", 600)))
             return {"ok": p.returncode == 0, "returncode": p.returncode, "stdout": p.stdout, "stderr": p.stderr, "report": str(out)}
 
         if engine == "review":
-            out_dir = Path(a.get("outDir", self.job / "qc" / (Path(a["media"]).stem + "-review")))
+            out_dir = evidence_paths(self.job, engine, a)[0].parent
             p = subprocess.run(
                 [sys.executable, str(self.skill / "runtime/review_packet.py"), a["media"], "--out-dir", str(out_dir), "--frames", str(int(a.get("frames", 12))), "--environment", str(self.job / "analysis/environment.json")],
                 text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=float(a.get("timeout", 600)),
@@ -386,59 +424,374 @@ class Executor:
             return {"ok": p.returncode == 0, "returncode": p.returncode, "stdout": p.stdout, "stderr": p.stderr, "packet": str(out_dir / "review-packet.json")}
 
         if engine == "shell":
+            if not self.allow_shell or self.editor_policy == "adobe-only":
+                return {"ok": False, "outcome": "NOT_DISPATCHED", "error": "Shell engine is not authorized"}
             argv = a.get("argv")
             if not isinstance(argv, list) or not argv or not all(isinstance(value, str) for value in argv):
                 return {"ok": False, "error": "shell action requires a non-empty string-only argv array"}
-            p = subprocess.run(argv, cwd=a.get("cwd"), text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=float(a.get("timeout", 300)))
+            try:
+                p = subprocess.run(argv, cwd=a.get("cwd"), text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=float(a.get("timeout", 300)))
+            except (FileNotFoundError, PermissionError, NotADirectoryError) as exc:
+                return {"ok": False, "outcome": "NOT_DISPATCHED", "error": str(exc)}
             return {"ok": p.returncode == 0, "returncode": p.returncode, "stdout": p.stdout[-16000:], "stderr": p.stderr[-16000:]}
 
         raise RuntimeError(f"Unknown engine: {engine}")
 
-    def execute_action(self, a, depth=0):
+    def verify(self, checks):
+        verification = []
+        for check in checks:
+            verification.append(self.execute_action(check, probe=True))
+        return verification
+
+    def execute_action(self, action, depth=0, inherited_checks=(), on_verify=None, *, probe=False):
         if depth > 4:
-            return {"ok": False, "error": "fallback nesting limit exceeded", "attempts": []}
+            return {"ok": False, "outcome": "NOT_DISPATCHED", "error": "fallback nesting limit exceeded"}
+        engine = action["engine"]
+        checks = (*inherited_checks, *verification_actions(action))
+        mutation = not is_read_only(action)
+        if mutation and engine not in EVIDENCE_ENGINES and not checks:
+            return {"ok": False, "outcome": "NOT_DISPATCHED", "error": "mutation requires verification"}
+
+        try:
+            required_artifact = premiere_output_path(self.job, action) if engine == "premiere" else None
+            if required_artifact is not None and not any(
+                check["engine"] == "artifact" and check.get("durable", True)
+                and job_path(self.job, check["path"]) == required_artifact for check in checks
+            ):
+                raise ValueError("Premiere export requires a durable artifact check of its exact output path")
+        except (OSError, ValueError) as exc:
+            return {"ok": False, "outcome": "NOT_DISPATCHED", "error": str(exc)}
+
         attempts = []
-        retries = max(0, int(a.get("retries", 0)))
-        result = None
+        retries = action.get("retries", 0)
         for attempt in range(retries + 1):
-            started = time.time()
+            started = time.monotonic()
             try:
-                result = self.primitive(a)
+                files = evidence_paths(self.job, engine, action) if engine in EVIDENCE_ENGINES else []
+                before = {path: file_signature(path) for path in files}
+                inputs = evidence_inputs(action) if files else []
+                input_stamps = [artifact_stamp(path) for path in inputs]
+                output_candidates = {
+                    str(path): artifact_stamp(path) for path in (
+                        job_path(self.job, check["path"]) for check in checks
+                        if check["engine"] == "artifact" and check.get("durable", True)
+                    )
+                } if mutation else {}
+                if any(not stamp["exists"] for stamp in input_stamps):
+                    raise ValueError("Evidence input media or specification is missing")
+            except (OSError, ValueError) as exc:
+                return {"ok": False, "outcome": "NOT_DISPATCHED", "error": str(exc), "attempts": attempts}
+            try:
+                result = self.primitive(action, allow_activation=not probe)
                 if not isinstance(result, dict):
-                    result = {"ok": False, "error": f"unexpected result type: {type(result).__name__}", "raw": result}
+                    result = {"ok": False, "error": f"unexpected result type: {type(result).__name__}"}
+                canonical_json(result)
+                if result.get("ok") is True and engine in EVIDENCE_ENGINES:
+                    if on_verify:
+                        on_verify()
+                    result = verify_evidence(engine, self.job, result, before, input_stamps)
+                if result.get("ok") is True and action.get("assertions"):
+                    assertions = assertion_results(result, action["assertions"])
+                    result = {**result, "ok": all(row["ok"] for row in assertions), "assertions": assertions}
             except Exception as exc:
-                result = {"ok": False, "error": str(exc)}
-            attempts.append({"kind": "primary", "attempt": attempt + 1, "elapsed": time.time() - started, "result": result})
-            if result.get("ok"):
+                result = {"ok": False, "error": str(exc), "exceptionType": type(exc).__name__}
+            attempts.append({"attempt": attempt + 1, "elapsed": time.monotonic() - started, "result": result})
+            if result.get("ok") is True:
+                break
+            if mutation and result.get("outcome") != "NOT_DISPATCHED":
                 break
             if attempt < retries:
-                time.sleep(float(a.get("retryDelay", min(5, 0.5 * (2 ** attempt)))))
+                time.sleep(action.get("retryDelay", min(5, 0.5 * (2 ** attempt))))
 
-        # A successful mutation isn't complete until its requested verification passes.
-        if result and result.get("ok") and a.get("verify"):
-            checks = a["verify"] if isinstance(a["verify"], list) else [a["verify"]]
-            verification = []
-            for check_action in checks:
-                vr = self.execute_action(check_action, depth + 1)
-                verification.append(vr)
-                if not vr.get("ok"):
-                    result = {"ok": False, "error": "verification failed", "primary": result, "verification": verification}
-                    break
-            if result.get("ok"):
-                result = {**result, "verification": verification}
+        if result.get("ok") is True:
+            if checks and on_verify:
+                on_verify()
+            verification = self.verify(checks)
+            verified = all(row.get("ok") is True for row in verification)
+            if verified and required_artifact is not None:
+                try:
+                    current = artifact_stamp(required_artifact)
+                    verified = (current["exists"] and required_artifact.stat().st_size > 0
+                                and current != output_candidates[str(required_artifact)])
+                except OSError:
+                    verified = False
+            if verified:
+                evidence = {**result, "verification": verification} if verification else result
+                observed = reviewed_artifacts(checks, verification)
+                produced = [stamp for stamp in observed if stamp["exists"] and stamp != output_candidates.get(stamp["path"])]
+                return {
+                    "ok": True, "outcome": "VERIFIED", "selected": "primary", "result": evidence, "attempts": attempts,
+                    "durableArtifacts": result.get("artifactDigests", []) + observed,
+                    "producedArtifacts": result.get("artifactDigests", []) + produced if mutation else [],
+                    "durableInputs": result.get("inputDigests", []),
+                    "durableChecks": [check for check in checks if check["engine"] != "artifact" and check.get("durable")],
+                }
+            result = {"ok": False, "error": "verification failed", "primary": result, "verification": verification}
+        if mutation and result.get("outcome") != "NOT_DISPATCHED":
+            return {"ok": False, "outcome": "UNKNOWN_OUTCOME", "result": result, "attempts": attempts}
 
-        if result and result.get("ok"):
-            return {"ok": True, "selected": "primary", "result": result, "attempts": attempts}
+        fallbacks = []
+        for index, fallback in enumerate(action.get("fallbacks", [])):
+            candidate = self.execute_action(fallback, depth + 1, checks, on_verify)
+            fallbacks.append({"index": index, "result": candidate})
+            if candidate.get("ok") is True:
+                return {
+                    "ok": True, "outcome": "VERIFIED", "selected": f"fallback[{index}]",
+                    "result": candidate["result"], "attempts": attempts, "fallbacks": fallbacks,
+                    "durableArtifacts": candidate["durableArtifacts"], "durableChecks": candidate["durableChecks"],
+                    "durableInputs": candidate["durableInputs"], "producedArtifacts": candidate["producedArtifacts"],
+                }
+            if candidate.get("outcome") == "UNKNOWN_OUTCOME":
+                return {
+                    "ok": False, "outcome": "UNKNOWN_OUTCOME", "result": candidate,
+                    "attempts": attempts, "fallbacks": fallbacks,
+                }
+        return {"ok": False, "outcome": "NOT_DISPATCHED", "result": result, "attempts": attempts, "fallbacks": fallbacks}
 
-        # Try deterministic per-operation fallbacks in declared order.
-        fallback_results = []
-        for idx, fallback in enumerate(a.get("fallbacks", [])):
-            fr = self.execute_action(fallback, depth + 1)
-            fallback_results.append({"index": idx, "action": fallback, "result": fr})
-            if fr.get("ok"):
-                return {"ok": True, "selected": f"fallback[{idx}]", "result": fr.get("result", fr), "attempts": attempts, "fallbacks": fallback_results}
 
-        return {"ok": False, "selected": None, "result": result or {"ok": False, "error": "no result"}, "attempts": attempts, "fallbacks": fallback_results}
+def premiere_output_path(job, action):
+    op, args = action.get("op"), action.get("args", {})
+    if op == "exportSequence":
+        output = args.get("outputFile")
+    elif op == "exportTimelineInterchange":
+        output = args.get("path")
+    elif op == "exportFrame":
+        filename = Path(args["filename"])
+        if filename.is_absolute() or len(filename.parts) != 1:
+            raise ValueError("Premiere frame filename must be a single file name")
+        output = Path(args["filepath"]) / filename
+    else:
+        return None
+    if not output or not Path(output).is_absolute():
+        raise ValueError("Premiere export requires an absolute output file in the job")
+    return job_path(job, output)
+
+
+def job_path(job, value):
+    path = (job / value).resolve()
+    if not path.is_relative_to(job.resolve()):
+        raise ValueError(f"Path must be inside the job: {value}")
+    return path
+
+
+def _evidence_json(path):
+    if not path.is_file() or path.stat().st_size <= 0:
+        raise ValueError(f"Missing or empty evidence: {path}")
+    document = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(document, dict):
+        raise ValueError(f"Expected an evidence object in {path}")
+    return document
+
+
+def evidence_paths(job, engine, action):
+    media = Path(action["media"])
+    if engine == "analysis":
+        return [job_path(job, action.get("out", job / "analysis" / (media.stem + ".analysis.json")))]
+    if engine == "qc":
+        return [job_path(job, action.get("out", job / "qc" / (media.name + ".json")))]
+    if engine == "transcribe":
+        directory = job_path(job, action.get("outDir", job / "analysis" / (media.stem + "-transcript")))
+        return [directory / name for name in ("transcript.json", "transcript.srt", "transcript.vtt")]
+    directory = job_path(job, action.get("outDir", job / "qc" / (media.stem + "-review")))
+    return [directory / "review-packet.json"]
+
+
+def signature(stat_result):
+    return stat_result.st_ino, stat_result.st_ctime_ns, stat_result.st_mtime_ns, stat_result.st_size
+
+
+def file_signature(path):
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return signature(stat)
+
+
+def evidence_inputs(action):
+    if action.get("engine") not in EVIDENCE_ENGINES:
+        return []
+    keys = ("media", "spec", "captions") if action["engine"] == "qc" else ("media",)
+    return [Path(action[key]).resolve() for key in keys if action.get(key)]
+
+
+def verify_evidence(engine, job, result, before, input_stamps):
+    path = next(iter(before))
+    for artifact, initial in before.items():
+        if not artifact.is_file() or file_signature(artifact) == initial:
+            raise ValueError(f"Engine did not produce fresh evidence: {artifact}")
+    document = _evidence_json(path)
+    acceptance = document.get("summary", {}) if engine == "qc" else document
+    if acceptance.get("ok") is not True:
+        raise ValueError(f"Evidence did not meet {engine} acceptance: {path}")
+    for artifact in before:
+        if artifact.stat().st_size > 0:
+            continue
+        if engine == "transcribe" and artifact.suffix == ".srt" and (
+            document.get("segments") == [] and document.get("subtitle_quality", {}).get("state") == "NOT_APPLICABLE"
+        ):
+            continue
+        raise ValueError(f"Evidence is empty: {artifact}")
+    if any(artifact_stamp(Path(stamp["path"])) != stamp for stamp in input_stamps):
+        raise ValueError("Evidence input changed during measurement")
+    outputs = list(before)
+    if engine == "review":
+        visuals = [frame["path"] for frame in document.get("frames", [])] + [document.get("contact_sheet"), document.get("waveform")]
+        for visual in filter(None, visuals):
+            member = job_path(job, visual)
+            if not member.is_file() or member.stat().st_size <= 0:
+                raise ValueError(f"Missing referenced review artifact: {member}")
+            outputs.append(member)
+    return {**result, "evidence": str(path), "artifactDigests": [artifact_stamp(artifact) for artifact in outputs],
+            "inputDigests": input_stamps}
+
+
+def hash_stream(handle):
+    digest = hashlib.sha256()
+    for block in iter(lambda: handle.read(1024 * 1024), b""):
+        digest.update(block)
+    return digest.hexdigest()
+
+
+def artifact_stamp(path):
+    if not path.is_file():
+        return {"path": str(path), "exists": False, "sha256": None}
+    initial = file_signature(path)
+    digest = sha256_file(path)
+    if file_signature(path) != initial:
+        raise ValueError(f"Artifact changed during verification: {path}")
+    return {"path": str(path), "exists": True, "sha256": digest}
+
+
+def reviewed_artifacts(checks, evidence):
+    stamps = []
+    for check, item in zip(checks, evidence):
+        if check["engine"] == "artifact" and check.get("durable", True):
+            observed = item["result"]
+            stamps.append({"path": observed["path"], "exists": observed["exists"], "sha256": observed.get("sha256")})
+    return stamps
+
+
+def verify_resumed_outcome(executor, action, result):
+    try:
+        if "durableArtifacts" not in result or "durableChecks" not in result:
+            raise ValueError("Journal entry predates durable evidence")
+        for stored in result["durableArtifacts"]:
+            if artifact_stamp(job_path(executor.job, stored["path"])) != stored:
+                raise ValueError(f"Artifact changed since verification: {stored['path']}")
+        permitted_inputs = {path for candidate in _walk_actions([action]) for path in evidence_inputs(candidate)}
+        stored_inputs = result.get("durableInputs")
+        if stored_inputs is None and permitted_inputs:
+            raise ValueError("Journal entry predates input integrity checks")
+        for stored in stored_inputs or []:
+            path = Path(stored["path"])
+            if path not in permitted_inputs or artifact_stamp(path) != stored:
+                raise ValueError(f"Evidence input changed since verification: {path}")
+        reread = executor.verify(result["durableChecks"])
+        if any(row.get("ok") is not True for row in reread):
+            raise ValueError("A required native postcondition no longer passes")
+    except (OSError, ValueError) as exc:
+        return {"ok": False, "outcome": "STALE_EVIDENCE", "error": str(exc), "previous": result}
+    return result
+
+
+def _measured_absence(verification):
+    return (
+        bool(verification) and any(not row.get("ok") for row in verification)
+        and all(row.get("attempts") and row["attempts"][-1]["result"].get("assertions") for row in verification)
+    )
+
+
+def _unknown_outcome(previous):
+    return {
+        "ok": False, "outcome": "UNKNOWN_OUTCOME",
+        "error": "Job has an unresolved operation intent; inspect the host state before repair",
+        **({"previous": previous} if previous else {}),
+    }
+
+
+def run_plan(executor, plan, plan_path, output, policy):
+    actions = plan["actions"]
+    operations = operation_records(actions, plan_path, policy)
+    payload = {"reportFormat": 1, "ok": False, "editorPolicy": policy, "results": [], "phaseHistory": []}
+
+    def phase(status, operation_key=None):
+        payload["status"] = status
+        payload["phaseHistory"].append({
+            "status": status, "at": time.time(), "operationKey": operation_key,
+        })
+        if status == "PLAN_VERIFIED":
+            journal.record_verified_report(payload)
+        atomic_report(output, payload)
+
+    with Journal.open(executor.job) as journal:
+        journal.validate_keys(operations)
+        for index, (action, (key, fingerprint)) in enumerate(zip(actions, operations)):
+            started = time.monotonic()
+            sensitive = any(not is_read_only(candidate) for candidate in _walk_actions([action]))
+            checks = verification_actions(action)
+            existing = journal.lookup(key) if sensitive else None
+            resumed = bool(existing and existing[1] == "VERIFIED")
+            unresolved = journal.uncertain_operations() if sensitive else set()
+            if resumed:
+                phase("VERIFYING", key)
+                result = verify_resumed_outcome(executor, action, json.loads(existing[2]))
+            elif unresolved:
+                previous = json.loads(existing[2]) if existing and existing[2] else None
+                result = _unknown_outcome(previous)
+                if unresolved == {key} and action.get("reconcileOnResume") and previous and _measured_absence(previous.get("before", [])):
+                    phase("VERIFYING", key)
+                    after = executor.verify(checks)
+                    if all(row.get("ok") is True for row in after):
+                        result = {
+                            "ok": True, "outcome": "VERIFIED", "selected": "reconciled",
+                            "before": previous["before"], "verification": after,
+                            "durableArtifacts": reviewed_artifacts(checks, after),
+                            "durableInputs": [], "producedArtifacts": [],
+                            "durableChecks": [check for check in checks if check["engine"] != "artifact" and check.get("durable")],
+                        }
+                        journal.result(key, result["outcome"], result)
+                        resumed = True
+                    else:
+                        result["verification"] = after
+            else:
+                phase("EXECUTING", key)
+                baseline = {}
+                if action.get("reconcileOnResume"):
+                    prior = executor.verify(checks)
+                    if not _measured_absence(prior):
+                        result = {
+                            "ok": False, "outcome": "NOT_DISPATCHED",
+                            "error": "Reconciliation requires a measured unsatisfied preflight postcondition",
+                            "before": prior,
+                        }
+                        payload["results"].append({"index": index, "engine": action["engine"], "result": result})
+                        break
+                    baseline["before"] = prior
+                if sensitive:
+                    journal.intent(key, fingerprint, baseline)
+                result = executor.execute_action(action, on_verify=lambda: phase("VERIFYING", key))
+                result = {**result, **baseline}
+                if sensitive:
+                    journal.result(key, result["outcome"], result)
+            payload["results"].append({
+                "index": index, "idempotencyKey": key, "engine": action["engine"],
+                "elapsed": time.monotonic() - started, "resumed": resumed, "result": result,
+            })
+            atomic_report(output, payload)
+            if result.get("outcome") == "UNKNOWN_OUTCOME" or (
+                not result.get("ok") and not action.get("continueOnError", False)
+            ):
+                break
+        rows = payload["results"]
+        payload["ok"] = len(rows) == len(actions) and all(row["result"].get("ok") is True for row in rows)
+        if payload["ok"]:
+            phase("PLAN_VERIFIED")
+        elif any(row["result"].get("outcome") == "UNKNOWN_OUTCOME" for row in rows):
+            phase("UNKNOWN_OUTCOME")
+        else:
+            phase("FAILED")
+    return payload
 
 
 def main():
@@ -447,32 +800,43 @@ def main():
     ap.add_argument("--job-root", required=True)
     ap.add_argument("--skill-root", required=True)
     ap.add_argument("--control-uri", default="ws://127.0.0.1:8766")
+    ap.add_argument("--allow-shell", action="store_true", help="Authorize trusted local shell actions under crafting-first")
     ns = ap.parse_args()
 
-    job = Path(ns.job_root).resolve(); skill = Path(ns.skill_root).resolve()
-    plan = load_plan(Path(ns.plan), skill)
+    job = Path(ns.job_root).resolve()
+    skill = Path(ns.skill_root).resolve()
+    plan_path = Path(ns.plan)
+    plan = load_plan(plan_path, skill)
+    validate_plan(plan, strict=True)
     try:
-        ex = Executor(job, skill, ns.control_uri)
-    except Exception as exc:
-        raise SystemExit(f"Executor init failed for job {job}: {exc}")
-    editor_policy = validate_editor_policy(plan, ex.editor_policy)
-    results = []
-
-    for i, action in enumerate(plan["actions"]):
-        started = time.time()
-        r = ex.execute_action(action)
-        results.append({"index": i, "engine": action["engine"], "elapsed": time.time() - started, "result": r})
-        if not r.get("ok") and not action.get("continueOnError", False):
-            break
-
-    out = Path(plan.get("report", job / "logs/execution-report.json"))
-    out.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "ok": all(x["result"].get("ok") for x in results),
-        "editorPolicy": editor_policy,
-        "results": results,
-    }
-    out.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        ex = Executor(job, skill, ns.control_uri, allow_shell=ns.allow_shell)
+        editor_policy = validate_editor_policy(plan, ex.editor_policy, allow_shell=ns.allow_shell)
+        out = job_path(job, plan.get("report", "logs/execution-report.json"))
+        if not out.is_relative_to(job / "logs") or out == plan_path.resolve():
+            raise ValueError("Execution report must be a JSON file under job logs, separate from the plan")
+        if out.suffix.lower() != ".json":
+            raise ValueError("Execution report must have a .json suffix")
+        evidence_paths_in_plan = {
+            path for action in _walk_actions(plan["actions"])
+            for path in [*evidence_inputs(action), *(evidence_paths(job, action["engine"], action)
+                         if action["engine"] in EVIDENCE_ENGINES else [])]
+        }
+        evidence_paths_in_plan.update(
+            job_path(job, action["path"]) for action in _walk_actions(plan["actions"]) if action["engine"] == "artifact"
+        )
+        if out in evidence_paths_in_plan:
+            raise ValueError("Execution report cannot overwrite action evidence or inputs")
+        if out.exists():
+            previous = _read_json(out)
+            if previous.get("reportFormat") != 1 and not (
+                previous.get("editorPolicy") in ("crafting-first", "adobe-only")
+                and isinstance(previous.get("phaseHistory"), list)
+                and isinstance(previous.get("results"), list)
+            ):
+                raise ValueError("Existing path is not an execution report")
+        payload = run_plan(ex, plan, plan_path, out, editor_policy)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise SystemExit(f"Execution failed for job {job}: {exc}") from exc
     print(json.dumps(payload, indent=2, ensure_ascii=False))
     raise SystemExit(0 if payload["ok"] else 2)
 

@@ -1,0 +1,36 @@
+"""Native discovery contracts without exposing the licensed desktop."""
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import AsyncMock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runtime"))
+import discover_hosts
+
+
+class HostDiscoveryTests(unittest.IsolatedAsyncioTestCase):
+    def test_executable_discovery_does_not_certify_editing(self):
+        with patch.object(discover_hosts, "find_adobe_tool", side_effect=lambda name: "/fixture" if name == "premiere" else None), \
+                patch.object(discover_hosts, "product_version", return_value="26.5"):
+            products = discover_hosts.inventory_installed()
+        self.assertEqual(products["premiere"]["version"], "26.5")
+        self.assertEqual(products["premiere"]["editingVerification"], "NOT_RUN")
+        self.assertEqual(products["afterfx"]["discovery"], "NOT_AVAILABLE")
+
+    async def test_failed_premiere_handshake_stops_feature_discovery(self):
+        probe = AsyncMock(return_value={"ok": False, "error": "bridge disconnected"})
+        with patch.object(discover_hosts, "call", probe):
+            report = await discover_hosts.premiere_catalogs("ws://127.0.0.1:8766", "fixture")
+        self.assertEqual(report["state"], "BLOCKED")
+        self.assertEqual(set(report["catalogs"]), {"hostInfo"})
+        self.assertEqual(probe.await_count, 1)
+
+    def test_missing_ae_installation_does_not_dispatch_jsx(self):
+        with patch.object(discover_hosts, "dispatch") as dispatch:
+            report = discover_hosts.ae_catalogs(None, 0, 100)
+        self.assertEqual(report["state"], "BLOCKED")
+        dispatch.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,8 +6,9 @@ accessibility trees so a vision-capable parent agent can reason about the curren
 then issue narrowly scoped, verifiable actions.
 """
 from __future__ import annotations
-import argparse, ctypes, json, platform, re, shutil, subprocess, time
+import argparse, ctypes, json, platform, re, shutil, subprocess, time, zlib
 from pathlib import Path
+from ctypes import wintypes
 
 
 def _imports():
@@ -24,7 +25,88 @@ def find_window(title_re: str):
     wins = Desktop(backend="uia").windows(title_re=title_re, visible_only=True)
     if not wins:
         raise RuntimeError(f"Window not found: {title_re}")
+    if len(wins) != 1:
+        raise RuntimeError(f"Ambiguous window selector: {title_re}")
     return wins[0]
+
+
+FOREGROUND_INPUT = {"send_keys", "hotkey", "press", "typewrite", "click", "move"}
+
+
+def _windows_foreground(window):
+    if window is None:
+        raise RuntimeError("Input requires a selected window")
+    get_foreground = ctypes.windll.user32.GetForegroundWindow
+    get_foreground.restype = wintypes.HWND
+    if get_foreground() != window.handle:
+        raise RuntimeError("Selected window is no longer foreground")
+
+
+def _windows_point(window, step):
+    x, y = int(step["x"]), int(step["y"])
+    user32 = ctypes.windll.user32
+    hit_test = user32.WindowFromPoint
+    hit_test.argtypes = [wintypes.POINT]
+    hit_test.restype = wintypes.HWND
+    get_ancestor = user32.GetAncestor
+    get_ancestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    get_ancestor.restype = wintypes.HWND
+    if get_ancestor(hit_test(wintypes.POINT(x, y)), 2) != window.handle:  # GA_ROOT
+        raise RuntimeError("Coordinates do not hit the selected window")
+    return x, y
+
+
+def _windows_control(window, step, application):
+    criteria = {key: step[key] for key in ("title", "title_re", "auto_id", "control_type") if key in step}
+    if not criteria:
+        raise RuntimeError("UIA action requires a control selector")
+    specification = application(backend="uia").connect(handle=window.handle).window(handle=window.handle)
+    control = specification.child_window(**criteria)
+    control.wait("exists enabled visible ready", timeout=float(step.get("timeout", 10)))
+    return control.wrapper_object()
+
+
+def _windows_text(text):
+    return "".join("{" + char + "}" if char in "{}+^%~()" else char for char in text)
+
+
+def _screenshot_path(step):
+    path = Path(step["path"]).absolute()
+    if path.suffix.lower() != ".png":
+        raise RuntimeError("Screenshot path must end in .png")
+    if path.exists() or path.is_symlink():
+        raise RuntimeError("Screenshot path already exists")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _verify_screenshot(path):
+    with path.open("rb") as image:
+        if image.read(8) != b"\x89PNG\r\n\x1a\n":
+            raise RuntimeError("Screenshot is missing a PNG signature")
+        dimensions = None
+        has_pixels = False
+        for _ in range(10000):
+            chunk = image.read(8)
+            if len(chunk) != 8:
+                break
+            length = int.from_bytes(chunk[:4], "big")
+            kind = chunk[4:]
+            if length > 64 * 1024 * 1024 or dimensions is None and (kind != b"IHDR" or length != 13):
+                raise RuntimeError("Screenshot contains an invalid PNG chunk")
+            data = image.read(length)
+            checksum = image.read(4)
+            if len(data) != length or len(checksum) != 4 or zlib.crc32(data, zlib.crc32(kind)) != int.from_bytes(checksum, "big"):
+                raise RuntimeError("Screenshot PNG data is incomplete or corrupted")
+            if kind == b"IHDR":
+                dimensions = [int.from_bytes(data[offset:offset + 4], "big") for offset in (0, 4)]
+                if not all(dimensions):
+                    raise RuntimeError("Screenshot dimensions are invalid")
+            elif kind == b"IDAT":
+                has_pixels |= bool(data)
+            elif kind == b"IEND" and not data and has_pixels and not image.read(1):
+                return
+        raise RuntimeError("Screenshot PNG contains no complete image")
 
 
 def dump_tree(win, max_depth=5, max_children=1500):
@@ -87,10 +169,32 @@ return rows as text
 
 def _mac_find_window(title_re):
     pattern = re.compile(title_re)
-    for row in _mac_windows():
-        if pattern.search(row["title"]):
-            return row
-    raise RuntimeError(f"Window not found: {title_re}")
+    matches = [row for row in _mac_windows() if pattern.search(row["title"])]
+    if len(matches) != 1:
+        message = "Ambiguous window selector" if matches else "Window not found"
+        raise RuntimeError(f"{message}: {title_re}")
+    return matches[0]
+
+
+def _mac_foreground(window, point=None):
+    if window is None:
+        raise RuntimeError("Input requires a selected window")
+    process = _as_string(window["process"])
+    title = _as_string(window["title"])
+    bounds_check = ""
+    if point is not None:
+        x, y = map(int, point)
+        bounds_check = f"""
+set {{leftEdge, topEdge}} to position of focused
+set {{widthValue, heightValue}} to size of focused
+if {x} < leftEdge or {x} >= leftEdge + widthValue or {y} < topEdge or {y} >= topEdge + heightValue then error "Coordinates are outside the selected window"
+"""
+    _osascript(f'''tell application "System Events" to tell process "{process}"
+if frontmost is false then error "Selected window is no longer foreground"
+set focused to value of attribute "AXFocusedWindow"
+if name of focused is not "{title}" then error "Selected window is no longer focused"
+{bounds_check}
+end tell''')
 
 
 def _mac_focus(window):
@@ -132,7 +236,7 @@ def _mac_click_control(window, step, set_text=None):
     if not title:
         raise RuntimeError("macOS accessibility action requires title, name, or title_re")
     action = (
-        f'set value of hit to "{_as_string(set_text)}"'
+        f'set value of hit to "{_as_string(set_text)}"\n    if (value of hit as text) is not "{_as_string(set_text)}" then error "UIA text verification failed"'
         if set_text is not None else
         'perform action "AXPress" of hit'
     )
@@ -264,6 +368,8 @@ def _run_steps_macos(steps):
     for i,s in enumerate(steps):
         op=s["op"]
         try:
+            if op in FOREGROUND_INPUT:
+                _mac_foreground(current, (s["x"], s["y"]) if op in {"click", "move"} else None)
             if op=="wait": time.sleep(float(s.get("seconds",1)))
             elif op in {"focus_window","wait_window"}:
                 deadline=time.time()+float(s.get("timeout",30)); current=None
@@ -278,7 +384,8 @@ def _run_steps_macos(steps):
             elif op=="uia_set_text":
                 if current is None: current=_mac_find_window(s["title_re"])
                 _mac_click_control(current,s,s.get("text",""))
-            elif op in {"send_keys","typewrite"}: _mac_key(s.get("keys",s.get("text","")))
+            elif op=="typewrite": raise RuntimeError("Use uia_set_text for literal Unicode text on macOS")
+            elif op=="send_keys": _mac_key(s["keys"])
             elif op=="hotkey": _mac_key(s["keys"][-1],s["keys"][:-1])
             elif op=="press":
                 for _ in range(int(s.get("presses",1))): _mac_key(s["key"]);time.sleep(float(s.get("interval",.05)))
@@ -286,10 +393,12 @@ def _run_steps_macos(steps):
                 count=int(s.get("clicks",1)) if op=="click" else 1
                 for _ in range(count): _mac_mouse(int(s["x"]),int(s["y"]),op=="click");time.sleep(float(s.get("interval",.1)))
             elif op=="screenshot":
-                path=Path(s["path"]).resolve();path.parent.mkdir(parents=True,exist_ok=True)
+                window_only = s.get("windowOnly", True)
+                if window_only and current is None:
+                    raise RuntimeError("Window screenshot requires a selected window")
+                path = _screenshot_path(s)
                 capture=shutil.which("screencapture") or "/usr/sbin/screencapture"
-                command=[capture,"-x"]
-                window_only = s.get("windowOnly", current is not None)
+                command=[capture,"-x","-t","png"]
                 if window_only:
                     if current is None:
                         raise RuntimeError("windowOnly screenshot requires a focused or waited-for window")
@@ -299,6 +408,7 @@ def _run_steps_macos(steps):
                 command.append(str(path))
                 run=subprocess.run(command,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=30)
                 if run.returncode: raise RuntimeError(run.stderr.strip())
+                _verify_screenshot(path)
                 results.append({"index":i,"op":op,"ok":True,"path":str(path)});continue
             elif op=="dump_tree":
                 if current is None: current=_mac_find_window(s["title_re"])
@@ -328,6 +438,8 @@ def run_steps(steps):
     for i,s in enumerate(steps):
         op=s["op"]
         try:
+            if op in FOREGROUND_INPUT:
+                _windows_foreground(current)
             if op=="wait": time.sleep(float(s.get("seconds",1)))
             elif op=="focus_window": current=find_window(s["title_re"]); current.set_focus()
             elif op=="wait_window":
@@ -336,24 +448,40 @@ def run_steps(steps):
                     try: current=find_window(s["title_re"]); break
                     except Exception: time.sleep(.25)
                 if current is None: raise RuntimeError("window wait timed out")
-            elif op=="uia_click":
-                if current is None: current=find_window(s["title_re"])
-                kwargs={k:s[k] for k in ("title","title_re","auto_id","control_type") if k in s}
-                c=current.child_window(**kwargs); c.wait("exists enabled visible ready",timeout=float(s.get("timeout",10))); c.click_input()
-            elif op=="uia_set_text":
-                if current is None: current=find_window(s["title_re"])
-                kwargs={k:s[k] for k in ("title","title_re","auto_id","control_type") if k in s}
-                c=current.child_window(**kwargs); c.wait("exists enabled visible ready",timeout=float(s.get("timeout",10))); c.set_edit_text(s.get("text",""))
+            elif op in {"uia_click", "uia_set_text"}:
+                if current is None:
+                    current = find_window(s["title_re"])
+                control = _windows_control(current, s, Application)
+                _windows_foreground(current)
+                if op == "uia_click":
+                    control.invoke()
+                else:
+                    text = s.get("text", "")
+                    control.set_edit_text(text)
+                    if control.get_value() != text:
+                        raise RuntimeError("UIA text did not match requested value")
             elif op=="send_keys": send_keys(s["keys"],pause=float(s.get("pause",0.03)),with_spaces=True)
             elif op=="hotkey": pyautogui.hotkey(*s["keys"])
             elif op=="press": pyautogui.press(s["key"], presses=int(s.get("presses",1)), interval=float(s.get("interval",0.05)))
-            elif op=="typewrite": pyautogui.write(s.get("text",""), interval=float(s.get("interval",0.01)))
-            elif op=="click": pyautogui.click(int(s["x"]),int(s["y"]),clicks=int(s.get("clicks",1)),interval=float(s.get("interval",0.1)))
-            elif op=="move": pyautogui.moveTo(int(s["x"]),int(s["y"]),duration=float(s.get("duration",0.2)))
+            elif op=="typewrite":
+                send_keys(_windows_text(s.get("text", "")), pause=float(s.get("interval", 0.01)),
+                          with_spaces=True, vk_packet=True)
+            elif op in {"click", "move"}:
+                x, y = _windows_point(current, s)
+                if op == "click":
+                    pyautogui.click(x, y, clicks=int(s.get("clicks", 1)), interval=float(s.get("interval", 0.1)))
+                else:
+                    pyautogui.moveTo(x, y, duration=float(s.get("duration", 0.2)))
             elif op=="screenshot":
-                path=Path(s["path"]).resolve(); path.parent.mkdir(parents=True,exist_ok=True)
-                if current is not None and s.get("windowOnly",True): current.capture_as_image().save(path)
-                else: pyautogui.screenshot().save(path)
+                window_only = s.get("windowOnly", True)
+                if window_only and current is None:
+                    raise RuntimeError("Window screenshot requires a selected window")
+                path = _screenshot_path(s)
+                if window_only:
+                    current.capture_as_image().save(path)
+                else:
+                    pyautogui.screenshot().save(path)
+                _verify_screenshot(path)
                 results.append({"index":i,"op":op,"ok":True,"path":str(path)}); continue
             elif op=="dump_tree":
                 if current is None: current=find_window(s["title_re"])
@@ -362,7 +490,11 @@ def run_steps(steps):
                     p=Path(s["path"]).resolve();p.parent.mkdir(parents=True,exist_ok=True);p.write_text(json.dumps(data,indent=2,ensure_ascii=False),encoding="utf-8")
                 results.append({"index":i,"op":op,"ok":True,"tree":data if not s.get("path") else None,"path":s.get("path")});continue
             elif op=="menu_select":
-                title_re=s["title_re"]; app=Application(backend="win32").connect(title_re=title_re); w=app.window(title_re=title_re); w.set_focus(); w.menu_select(s["path"])
+                if current is None:
+                    current = find_window(s["title_re"])
+                _windows_foreground(current)
+                app = Application(backend="win32").connect(handle=current.handle)
+                app.window(handle=current.handle).menu_select(s["path"])
             else: raise RuntimeError(f"Unsupported desktop op: {op}")
             results.append({"index":i,"op":op,"ok":True})
         except Exception as exc:

@@ -9,7 +9,6 @@ fi
 JOB_ROOT="$1"
 RUNTIME_DIR="$JOB_ROOT/runtime"
 PYTHON_ROOT="$RUNTIME_DIR/python-base"
-UV_ROOT="$RUNTIME_DIR/uv-bootstrap"
 mkdir -p "$RUNTIME_DIR"
 
 test_pip_venv() {
@@ -64,9 +63,11 @@ fi
 download() {
   local url="$1" destination="$2"
   if command -v curl >/dev/null 2>&1; then
-    curl --fail --location --silent --show-error "$url" --output "$destination"
+    curl -q --fail --location --proto '=https' --proto-redir '=https' \
+      --connect-timeout 15 --max-time 120 --max-redirs 8 --max-filesize 134217728 \
+      --silent --show-error "$url" --output "$destination"
   elif command -v wget >/dev/null 2>&1; then
-    wget -q "$url" -O "$destination"
+    wget --no-config --https-only --timeout=15 --tries=2 --max-redirect=8 -q "$url" -O "$destination"
   else
     echo "A system HTTP client (curl or wget) is required to bootstrap Python." >&2
     return 1
@@ -75,10 +76,12 @@ download() {
 
 latest_url() {
   if command -v curl >/dev/null 2>&1; then
-    curl --head --location --silent --show-error --output /dev/null --write-out '%{url_effective}' \
+    curl -q --head --location --proto '=https' --proto-redir '=https' \
+      --connect-timeout 15 --max-time 45 --max-redirs 8 --silent --show-error \
+      --output /dev/null --write-out '%{url_effective}' \
       "https://github.com/astral-sh/uv/releases/latest"
   else
-    wget --server-response --max-redirect=10 -qO /dev/null \
+    wget --no-config --https-only --timeout=15 --tries=2 --server-response --max-redirect=8 -qO /dev/null \
       "https://github.com/astral-sh/uv/releases/latest" 2>&1 |
       awk '/^  Location:/{url=$2} END{gsub(/\r/,"",url); print url}'
   fi
@@ -103,16 +106,27 @@ case "$(uname -m)" in
 esac
 
 FINAL_URL=$(latest_url)
+[[ "$FINAL_URL" == https://github.com/astral-sh/uv/releases/tag/* ]] || {
+  echo "Unexpected URL for the latest uv release." >&2
+  exit 1
+}
 TAG=${FINAL_URL##*/}
 [[ "$TAG" =~ ^[0-9A-Za-z][0-9A-Za-z._-]*$ && "$TAG" != "latest" ]] || { echo "Could not resolve a safe latest uv release tag." >&2; exit 1; }
 ASSET="uv-${CPU_TARGET}-${OS_TARGET}.tar.gz"
 BASE="https://github.com/astral-sh/uv/releases/download/${TAG}"
-DOWNLOADS="$UV_ROOT/downloads/$TAG"
-ARCHIVE="$DOWNLOADS/$ASSET"
-CHECKSUM="$DOWNLOADS/$ASSET.sha256"
-mkdir -p "$DOWNLOADS"
+# Keep the download, verification and execution in a newly allocated private
+# directory. A cached extraction is not evidence about the current archive.
+STAGED=$(mktemp -d "${TMPDIR:-/tmp}/aae-uv-bootstrap.XXXXXX")
+cleanup_stage() { rm -rf -- "$STAGED"; }
+trap cleanup_stage EXIT
+ARCHIVE="$STAGED/$ASSET"
+CHECKSUM="$STAGED/$ASSET.sha256"
 download "$BASE/$ASSET" "$ARCHIVE"
 download "$BASE/$ASSET.sha256" "$CHECKSUM"
+[[ $(wc -c < "$ARCHIVE") -le 134217728 && $(wc -c < "$CHECKSUM") -le 4096 ]] || {
+  echo "uv archive or checksum exceeds its size limit." >&2
+  exit 1
+}
 
 EXPECTED=$(awk '{print $1}' "$CHECKSUM")
 if command -v shasum >/dev/null 2>&1; then
@@ -127,26 +141,18 @@ ACTUAL_LOWER=$(printf '%s' "$ACTUAL" | tr 'A-F' 'a-f')
   exit 1
 }
 
-if tar -tzf "$ARCHIVE" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
-  echo "Refusing unsafe uv archive paths." >&2
+# Read only the expected regular member into a new file. Never create archive
+# paths or restore archive links and metadata on the host filesystem.
+MEMBER="${ASSET%.tar.gz}/uv"
+MEMBER_TYPE=$(tar -tvzf "$ARCHIVE" "$MEMBER")
+if [[ "$MEMBER_TYPE" != -* || "$MEMBER_TYPE" == *$'\n'* ]]; then
+  echo "Verified uv archive must contain exactly one regular uv executable." >&2
   exit 1
 fi
-EXTRACTED="$UV_ROOT/releases/$TAG"
-mkdir -p "$UV_ROOT/releases"
-UV=$(find "$EXTRACTED" -type f -name uv -perm -u+x -print -quit 2>/dev/null || true)
-if [[ ! -x "$UV" ]]; then
-  STAGED=$(mktemp -d "$UV_ROOT/releases/.${TAG}.stage.XXXXXX")
-  cleanup_stage() { rm -rf -- "$STAGED"; }
-  trap cleanup_stage EXIT
-  tar -xzf "$ARCHIVE" -C "$STAGED"
-  STAGED_UV=$(find "$STAGED" -type f -name uv -perm -u+x -print -quit)
-  [[ -x "$STAGED_UV" ]] || { echo "Verified uv archive did not contain an executable." >&2; exit 1; }
-  rm -rf -- "$EXTRACTED"
-  mv "$STAGED" "$EXTRACTED"
-  trap - EXIT
-  UV=$(find "$EXTRACTED" -type f -name uv -perm -u+x -print -quit)
-fi
-[[ -x "$UV" ]] || { echo "Verified uv archive did not contain an executable." >&2; exit 1; }
+UV="$STAGED/uv"
+tar -xOzf "$ARCHIVE" "$MEMBER" > "$UV"
+[[ -s "$UV" ]] || { echo "Verified uv archive contains an empty executable." >&2; exit 1; }
+chmod 700 "$UV"
 
 mkdir -p "$PYTHON_ROOT"
 if [[ "$REINSTALL_PYTHON" == "1" ]]; then

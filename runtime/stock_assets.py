@@ -3,19 +3,23 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from urllib.parse import urlencode, urlparse
 from urllib.error import HTTPError
-from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from asset_download import write_rights_report
+from job_files import write_text_atomically
 
 LICENSES = {
     "pexels": "https://www.pexels.com/license/",
@@ -23,22 +27,51 @@ LICENSES = {
 }
 HEADERS = {"User-Agent": "AdobeAutonomousEditor/1.0 (https://github.com/tkgo11/adobe-autonomous-editor)"}
 MAX_BYTES = 500 * 1024 * 1024
+MAX_JSON_BYTES = 4 * 1024 * 1024
+BLOCK_BYTES = 1024 * 1024
+
+
+def https_origin(url: str) -> tuple[str, int]:
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.password is not None:
+        raise ValueError("Provider returned an invalid HTTPS URL")
+    return parsed.hostname, parsed.port if parsed.port is not None else 443
+
+
+class ApiRedirects(HTTPRedirectHandler):
+    def __init__(self, origin: tuple[str, int]):
+        self.origin = origin
+
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        if https_origin(newurl) != self.origin:
+            raise ValueError("Provider API redirected outside its HTTPS origin")
+        return super().redirect_request(request, fp, code, msg, headers, newurl)
+
+
+def _request_json(url: str, headers: dict, data: bytes | None = None) -> dict:
+    origin = https_origin(url)
+    opener = build_opener(ApiRedirects(origin))
+    try:
+        with opener.open(Request(url, data=data, headers={**HEADERS, **headers}), timeout=25) as response:
+            if https_origin(response.url) != origin:
+                raise ValueError("Provider API redirected outside its HTTPS origin")
+            body = response.read(MAX_JSON_BYTES + 1)
+    except HTTPError as exc:
+        raise RuntimeError(f"Provider API returned HTTP {exc.code}") from None
+    if len(body) > MAX_JSON_BYTES:
+        raise ValueError("Provider JSON response exceeds its size limit")
+    result = json.loads(body)
+    if not isinstance(result, dict):
+        raise ValueError("Provider returned JSON without an object")
+    return result
 
 
 def get_json(url: str, headers: dict | None = None) -> dict:
-    try:
-        with urlopen(Request(url, headers={**HEADERS, **(headers or {})}), timeout=25) as response:
-            return json.load(response)
-    except HTTPError as exc:
-        raise RuntimeError(f"Provider API returned HTTP {exc.code}") from exc
+    return _request_json(url, headers or {})
 
 
 def post_json(url: str, headers: dict) -> dict:
-    try:
-        with urlopen(Request(url, data=b"{}", headers={**HEADERS, **headers, "Content-Type": "application/json"}), timeout=25) as response:
-            return json.load(response)
-    except HTTPError as exc:
-        raise RuntimeError(f"Provider API returned HTTP {exc.code}") from exc
+    return _request_json(url, {**headers, "Content-Type": "application/json"}, data=b"{}")
 
 
 def clean_html(value: str | None) -> str | None:
@@ -98,7 +131,6 @@ def search_pixabay(query: str, media_type: str) -> list[dict]:
 
 def pixabay_candidates(query: str, media_type: str, cache_path: Path) -> list[dict]:
     """Cache Pixabay API responses for 24 hours as required by its API terms."""
-    import hashlib
     api_key = os.getenv("PIXABAY_API_KEY") or ""
     cache_key = hashlib.sha256(json.dumps(
         [media_type, query[:100], hashlib.sha256(api_key.encode()).hexdigest()]
@@ -117,7 +149,7 @@ def pixabay_candidates(query: str, media_type: str, cache_path: Path) -> list[di
     items = search_pixabay(query, media_type)
     cache[cache_key] = {"cached_at": time.time(), "items": items}
     cache_path.parent.mkdir(parents=True, exist_ok=True)
-    cache_path.write_text(json.dumps(cache, indent=2, ensure_ascii=False), encoding="utf-8")
+    write_text_atomically(cache_path, json.dumps(cache, indent=2, ensure_ascii=False))
     return items
 
 
@@ -167,7 +199,8 @@ def search_shutterstock(query: str, media_type: str) -> list[dict]:
                 if (str((licensed.get(media_type) or {}).get("id")) == ident
                         and licensed.get("is_downloadable")
                         and "comp" not in str(licensed.get("license", "")).lower()):
-                    link = post_json(f"https://api.shutterstock.com/v2/{endpoint}/licenses/{licensed['id']}/downloads",
+                    license_id = _asset_id(str(licensed["id"]))
+                    link = post_json(f"https://api.shutterstock.com/v2/{endpoint}/licenses/{license_id}/downloads",
                                      {"Authorization": f"Bearer {token}"})
                     media_url = link.get("url")
                     if not media_url:
@@ -197,7 +230,7 @@ ALLOWED_HOSTS = {
 def allowed_host(provider: str, host: str | None) -> bool:
     if not host:
         return False
-    if host in ALLOWED_HOSTS[provider]:
+    if host in ALLOWED_HOSTS.get(provider, ()):
         return True
     if provider == "pexels":
         return host.endswith(".vimeocdn.com") or host == "vod-progressive.akamaized.net"
@@ -206,32 +239,81 @@ def allowed_host(provider: str, host: str | None) -> bool:
     return False
 
 
+def _valid_media_url(provider: str, url: str) -> bool:
+    host, port = https_origin(url)
+    return port == 443 and allowed_host(provider, host)
+
+
 class ProviderRedirects(HTTPRedirectHandler):
     def __init__(self, provider: str):
         self.provider = provider
 
     def redirect_request(self, request, fp, code, msg, headers, newurl):
-        if urlparse(newurl).scheme != "https" or not allowed_host(self.provider, urlparse(newurl).hostname):
+        if not _valid_media_url(self.provider, newurl):
             raise ValueError("Download redirected outside the provider's media hosts")
         return super().redirect_request(request, fp, code, msg, headers, newurl)
 
 
+def _job_directory(job: Path, *parts: str) -> Path:
+    directory = job.resolve(strict=True)
+    for part in parts:
+        directory /= part
+        directory.mkdir(exist_ok=True, mode=0o700)
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError("Job asset path cannot traverse a redirected directory")
+    return directory
+
+
+def _asset_id(value: object) -> str:
+    if (not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}", value)
+            or re.fullmatch(r"CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]", value, re.IGNORECASE)):
+        raise ValueError("Provider returned an invalid asset ID")
+    return value
+
+
+def _reuse_identical_media(path: Path, size: int, digest: bytes) -> None:
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or info.st_size != size):
+        raise ValueError("The existing asset contains different data or is not a regular file")
+    with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)), "rb") as existing:
+        opened = os.fstat(existing.fileno())
+        if not os.path.samestat(info, opened):
+            raise ValueError("The existing asset changed during validation")
+        actual = hashlib.sha256()
+        remaining = size
+        while remaining:
+            chunk = existing.read(min(remaining, BLOCK_BYTES))
+            if not chunk:
+                break
+            actual.update(chunk)
+            remaining -= len(chunk)
+        if remaining or existing.read(1) or not os.path.samestat(opened, path.lstat()) or actual.digest() != digest:
+            raise ValueError("The existing asset contains different data or changed during validation")
+
+
 def save_media(item: dict, job: Path) -> Path:
+    provider = item.get("provider")
     url = item.get("media_url")
-    if not url or urlparse(url).scheme != "https" or not allowed_host(item["provider"], urlparse(url).hostname):
+    if not isinstance(provider, str) or provider not in ALLOWED_HOSTS or not isinstance(url, str) or not _valid_media_url(provider, url):
         raise ValueError("Provider returned an unexpected download host")
+    media_type = item.get("media_type")
     suffix = Path(urlparse(url).path).suffix.lower()
-    if suffix not in ({".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff"} if item["media_type"] == "image" else {".mp4", ".webm", ".ogv", ".mov"}):
+    suffixes = {
+        "image": {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff"},
+        "video": {".mp4", ".webm", ".ogv", ".mov"},
+    }
+    if not isinstance(media_type, str) or suffix not in suffixes.get(media_type, ()):
         raise ValueError("Provider returned an unsupported media format")
-    destination = job / "source" / "downloads" / item["provider"] / f"{item['id']}{suffix}"
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    if destination.is_file() and destination.stat().st_size:
-        return destination
-    partial = destination.with_suffix(destination.suffix + ".part")
+    name = f"{_asset_id(item.get('id'))}{suffix}"
+    destination = _job_directory(job, "source", "downloads", provider) / name
+    partial = None
     try:
-        opener = build_opener(ProviderRedirects(item["provider"]))
-        with opener.open(Request(url, headers=HEADERS), timeout=60) as response, partial.open("wb") as output:
-            if not allowed_host(item["provider"], urlparse(response.url).hostname):
+        opener = build_opener(ProviderRedirects(provider))
+        with opener.open(Request(url, headers=HEADERS), timeout=60) as response:
+            if not _valid_media_url(provider, response.url):
                 raise ValueError("Download redirected outside the provider's media hosts")
             if response.headers.get("Content-Type", "").lower().startswith(("text/", "application/json")):
                 raise ValueError("Provider returned a document instead of media")
@@ -241,16 +323,27 @@ def save_media(item: dict, job: Path) -> Path:
             if length > MAX_BYTES:
                 raise ValueError("Asset exceeds the 500 MB download limit")
             total = 0
-            while chunk := response.read(1024 * 1024):
-                total += len(chunk)
-                if total > MAX_BYTES:
-                    raise ValueError("Asset exceeds the 500 MB download limit")
-                output.write(chunk)
-            if not total or (length and total != length):
-                raise ValueError("Provider returned an empty or incomplete media response")
-        partial.replace(destination)
+            digest = hashlib.sha256()
+            with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".stock-", delete=False) as output:
+                partial = Path(output.name)
+                while chunk := response.read(BLOCK_BYTES):
+                    total += len(chunk)
+                    if total > MAX_BYTES:
+                        raise ValueError("Asset exceeds the 500 MB download limit")
+                    digest.update(chunk)
+                    output.write(chunk)
+                if not total or (length and total != length):
+                    raise ValueError("Provider returned an empty or incomplete media response")
+                output.flush()
+                os.fsync(output.fileno())
+        try:
+            # A completed download becomes visible without overwriting any existing file.
+            os.link(partial, destination)
+        except FileExistsError:
+            _reuse_identical_media(destination, total, digest.digest())
     finally:
-        partial.unlink(missing_ok=True)
+        if partial is not None:
+            partial.unlink(missing_ok=True)
     return destination
 
 
@@ -284,9 +377,10 @@ def acquire(job: Path, needs: list[dict]) -> dict:
     if len(needs) > 5:
         raise ValueError("At most five asset needs can be requested per run")
     output = {"needs": [], "downloaded": [], "errors": []}
-    rights_path = job / "analysis" / "asset_rights.json"
+    analysis = _job_directory(job, "analysis")
+    rights_path = analysis / "asset_rights.json"
     old = json.loads(rights_path.read_text(encoding="utf-8")).get("assets", []) if rights_path.exists() else []
-    search_cache = job / "analysis" / "provider_search_cache.json"
+    search_cache = analysis / "provider_search_cache.json"
     for need in needs:
         media_type = need.get("media_type")
         query = str(need.get("query") or "").strip()
@@ -333,22 +427,21 @@ def acquire(job: Path, needs: list[dict]) -> dict:
                            and r.get("rights", {}).get("asset_origin") == "stock"
                            and r.get("rights", {}).get("source_url") == source)]
                     old.append({"paths": [], "rights": rights(item)})
-    analysis = job / "analysis"
-    analysis.mkdir(parents=True, exist_ok=True)
-    (analysis / "asset_candidates.json").write_text(json.dumps(output, indent=2, ensure_ascii=False), encoding="utf-8")
+    write_text_atomically(analysis / "asset_candidates.json", json.dumps(output, indent=2, ensure_ascii=False))
     if old:
         write_rights_report(job, old)
     if output["downloaded"]:
         inventory_path = analysis / "source_inventory.json"
-        scanned = analysis / "supplementary_inventory.json"
-        subprocess.run([sys.executable, str(Path(__file__).with_name("source_inventory.py")),
-                        *output["downloaded"], "--out", str(scanned)], check=True, capture_output=True, text=True)
+        with tempfile.TemporaryDirectory(prefix="stock-inventory-", dir=analysis) as directory:
+            scanned = Path(directory) / "inventory.json"
+            subprocess.run([sys.executable, str(Path(__file__).with_name("source_inventory.py")),
+                            *output["downloaded"], "--out", str(scanned)],
+                           check=True, capture_output=True, text=True, timeout=150)
+            rows = json.loads(scanned.read_text(encoding="utf-8"))["sources"]
         inventory = json.loads(inventory_path.read_text(encoding="utf-8")) if inventory_path.exists() else {"sources": []}
-        rows = json.loads(scanned.read_text(encoding="utf-8"))["sources"]
         paths = {row["path"] for row in rows}
         inventory["sources"] = [row for row in inventory["sources"] if row["path"] not in paths] + rows
-        inventory_path.write_text(json.dumps(inventory, indent=2, ensure_ascii=False), encoding="utf-8")
-        scanned.unlink()
+        write_text_atomically(inventory_path, json.dumps(inventory, indent=2, ensure_ascii=False))
     return output
 
 

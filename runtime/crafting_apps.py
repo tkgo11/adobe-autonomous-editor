@@ -8,19 +8,19 @@ repositories and must match the published SHA256SUMS.txt before extraction.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import platform
 import re
 import shutil
 import subprocess
-import tarfile
 import tempfile
 import uuid
-import urllib.request
-import zipfile
 from pathlib import Path
+from urllib.parse import urlsplit
+
+from managed_release import contained_path, private_state_directory, release_hashes, sha256_file, verified_release, write_manifest
+from release_io import MAX_ARTIFACT_BYTES, download_release, extract_release as _extract, open_release
 
 
 APPS = {
@@ -70,18 +70,14 @@ def release_asset(app: str, version: str, system: str | None = None, arch: str |
     raise RuntimeError(f"No official {app} CLI release for {system}/{arch}")
 
 
-def _request(url: str, method: str = "GET"):
-    return urllib.request.Request(url, headers={"User-Agent": USER_AGENT}, method=method)
-
-
 def latest_version(repo: str, timeout: float = 30) -> str:
     """Resolve GitHub's /releases/latest redirect without requiring the API."""
     url = f"https://github.com/{repo}/releases/latest"
-    with urllib.request.urlopen(_request(url, "HEAD"), timeout=timeout) as response:
-        final = response.geturl()
-    match = re.search(r"/releases/tag/v?([^/?#]+)", final)
-    if not match:
-        raise RuntimeError(f"Could not resolve latest release tag for {repo}: {final}")
+    with open_release(url, USER_AGENT, timeout, "HEAD") as response:
+        final = urlsplit(response.geturl())
+    match = re.fullmatch(rf"/{re.escape(repo)}/releases/tag/v?([^/?#]+)", final.path, re.IGNORECASE)
+    if not match or final.hostname != "github.com":
+        raise RuntimeError(f"Could not resolve latest release tag for {repo}")
     version = match.group(1)
     if version in {".", ".."} or not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._-]*", version):
         raise RuntimeError(f"Unsafe release tag for {repo}: {version}")
@@ -89,84 +85,25 @@ def latest_version(repo: str, timeout: float = 30) -> str:
 
 
 def _download(url: str, destination: Path, timeout: float = 120) -> None:
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    partial = destination.with_name(destination.name + ".partial")
-    try:
-        with urllib.request.urlopen(_request(url), timeout=timeout) as response, partial.open("wb") as out:
-            shutil.copyfileobj(response, out, length=1024 * 1024)
-        partial.replace(destination)
-    finally:
-        try:
-            partial.unlink()
-        except FileNotFoundError:
-            pass
+    limit = 2 * 1024 * 1024 if destination.name == "SHA256SUMS.txt" else MAX_ARTIFACT_BYTES
+    download_release(url, destination, USER_AGENT, timeout, max_bytes=limit)
 
 
 def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    return sha256_file(path)
 
 
 def _expected_checksum(checksums: str, artifact: str) -> str:
+    matches = []
     for line in checksums.splitlines():
         parts = line.strip().split()
         if len(parts) >= 2 and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
             name = parts[-1].lstrip("*")
             if name == artifact:
-                return parts[0].lower()
-    raise RuntimeError(f"{artifact} is missing from SHA256SUMS.txt")
-
-
-def _safe_target(root: Path, name: str) -> Path:
-    normalized = name.replace("\\", "/")
-    if normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
-        raise RuntimeError(f"Unsafe absolute archive member: {name}")
-    target = (root / normalized).resolve()
-    root_resolved = root.resolve()
-    if target != root_resolved and root_resolved not in target.parents:
-        raise RuntimeError(f"Unsafe archive traversal member: {name}")
-    return target
-
-
-def _extract(archive: Path, destination: Path) -> None:
-    destination.mkdir(parents=True, exist_ok=True)
-    if archive.name.endswith(".zip"):
-        with zipfile.ZipFile(archive) as bundle:
-            for member in bundle.infolist():
-                target = _safe_target(destination, member.filename)
-                if member.is_dir():
-                    target.mkdir(parents=True, exist_ok=True)
-                    continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with bundle.open(member) as source, target.open("wb") as out:
-                    shutil.copyfileobj(source, out)
-        return
-    if archive.name.endswith(".tar.gz"):
-        with tarfile.open(archive, "r:gz") as bundle:
-            for member in bundle.getmembers():
-                target = _safe_target(destination, member.name)
-                if member.isdir():
-                    target.mkdir(parents=True, exist_ok=True)
-                    continue
-                if not member.isfile():
-                    # Release packages do not require links for the CLIs. Refuse them
-                    # rather than allowing archive-controlled link targets.
-                    continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                source = bundle.extractfile(member)
-                if source is None:
-                    raise RuntimeError(f"Could not read archive member: {member.name}")
-                with source, target.open("wb") as out:
-                    shutil.copyfileobj(source, out)
-                try:
-                    target.chmod(member.mode & 0o777)
-                except OSError:
-                    pass
-        return
-    raise RuntimeError(f"Unsupported release archive: {archive.name}")
+                matches.append(parts[0].lower())
+    if len(matches) != 1:
+        raise RuntimeError(f"Expected one checksum for {artifact} in SHA256SUMS.txt")
+    return matches[0]
 
 
 def _binary_name(app: str) -> str:
@@ -178,64 +115,117 @@ def _find_in_tree(root: Path, app: str) -> Path | None:
     if not root.exists():
         return None
     candidates = sorted(root.rglob(_binary_name(app)), key=lambda p: (len(p.parts), str(p)))
-    return candidates[0].resolve() if candidates else None
+    return contained_path(candidates[0], root) if candidates else None
+
+
+def _managed_binary(app: str, state_dir: Path) -> Path:
+    state = private_state_directory(state_dir)
+    root = contained_path(state / "crafting-apps" / app, state)
+    manifest_path = contained_path(root / "install.json", root)
+    manifest = _parse_json_object_or_array(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict) or manifest.get("schema_version") != 2 or manifest.get("app") != app:
+        raise ValueError("Managed Crafting CLI needs a verified installation manifest")
+    release = verified_release(root, Path(manifest["release"]), manifest["files_sha256"])
+    binary = contained_path(Path(manifest["path"]), release)
+    if binary.name != _binary_name(app) or not binary.is_file() or not os.access(binary, os.X_OK):
+        raise ValueError("Verified release is missing its CLI executable")
+    return binary
+
+
+def _trusted_candidates(app: str, state_dir: Path | None):
+    managed_root = None
+    if state_dir is not None:
+        managed_root = (Path(state_dir) / "crafting-apps").resolve()
+        try:
+            yield _managed_binary(app, state_dir)
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+    path = shutil.which(APPS[app]["cli"])
+    if path and Path(path).is_absolute():
+        system_path = Path(path).resolve()
+        if managed_root is None or managed_root not in system_path.parents:
+            yield system_path
 
 
 def discover(app: str, state_dir: Path | None = None) -> str | None:
     """Find a working managed release first, then a working CLI on PATH."""
-    candidates: list[str] = []
-    if state_dir:
-        root = (Path(state_dir) / "crafting-apps" / app).resolve()
-        try:
-            manifest = json.loads((root / "install.json").read_text(encoding="utf-8"))
-            recorded = Path(manifest["path"]).resolve()
-            if root in recorded.parents and recorded.name == _binary_name(app) and recorded.is_file() and os.access(recorded, os.X_OK):
-                candidates.append(str(recorded))
-        except Exception:
-            pass
-        hit = _find_in_tree(root, app)
-        if hit and str(hit) not in candidates:
-            candidates.append(str(hit))
-    path = shutil.which(APPS[app]["cli"])
-    if path:
-        system_path = str(Path(path).resolve())
-        if system_path not in candidates:
-            candidates.append(system_path)
-    for candidate in candidates:
-        if probe(app, candidate).get("available"):
-            return candidate
+    for candidate in _trusted_candidates(app, state_dir):
+        if probe(app, str(candidate)).get("available"):
+            return str(candidate)
     return None
+
+
+def matches_trusted_cli(app: str, executable: str, state_dir: Path | None) -> bool:
+    """Recheck initialized executable against machine state or the local PATH."""
+    try:
+        requested = Path(executable)
+        return requested.is_absolute() and any(requested == path for path in _trusted_candidates(app, state_dir))
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def _parse_json_object_or_array(text: str) -> dict | list:
+    def unique_members(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"Duplicate JSON member: {key}")
+            result[key] = value
+        return result
+
+    def reject_constant(value):
+        raise ValueError(f"Invalid JSON constant: {value}")
+
+    payload = json.loads(text, object_pairs_hook=unique_members, parse_constant=reject_constant)
+    if not isinstance(payload, (dict, list)):
+        raise ValueError("Expected a JSON object or array")
+    return payload
+
+
+def _payload_error(payload: dict | list) -> str | None:
+    if isinstance(payload, list):
+        return next((error for row in payload if isinstance(row, dict) and (error := _payload_error(row))), None)
+    for key in ("ok", "success"):
+        if key in payload and payload[key] is not True:
+            return f"Crafting CLI reported unsuccessful {key} status"
+    if payload.get("error") or payload.get("errors") or payload.get("status") in ("failed", "error", "failure"):
+        return "Crafting CLI reported an application error"
+    result = payload.get("result")
+    return _payload_error(result) if isinstance(result, (dict, list)) else None
+
+
+def _catalog_names(catalog: dict | list) -> list[str]:
+    while isinstance(catalog, dict):
+        wrapper = next((key for key in ("commands", "schemas", "result") if key in catalog), None)
+        if wrapper is None:
+            break
+        catalog = catalog[wrapper]
+    if isinstance(catalog, list):
+        names = [row.get("id") or row.get("name") or row.get("command") if isinstance(row, dict) else row for row in catalog]
+    elif isinstance(catalog, dict):
+        metadata = {"ok", "success", "status", "version", "error", "errors", "description"}
+        commands = {key: value for key, value in catalog.items() if key not in metadata}
+        if not all(isinstance(row, dict) for row in commands.values()):
+            raise ValueError("Catalog command definitions must be objects")
+        names = list(commands)
+    else:
+        raise ValueError("Catalog must contain a command array or object")
+    if not names or not all(isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.:/-]*", name) for name in names):
+        raise ValueError("Catalog contains missing or invalid command identifiers")
+    if len(set(names)) != len(names):
+        raise ValueError("Catalog contains duplicate command identifiers")
+    return names
 
 
 def _catalog_probe(app: str, path: str) -> dict:
     args = ["commands", "--json"] if app == "filmcraft" else ["exec", "--list", "--schemas", "--json"]
+    run = run_cli(path, args, timeout=30)
+    if not run["ok"]:
+        return {**run, "args": args}
     try:
-        run = subprocess.run([path, *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
-        if run.returncode:
-            return {"ok": False, "args": args, "returncode": run.returncode, "stderr": run.stderr[-4000:]}
-        try:
-            payload = json.loads(run.stdout)
-        except json.JSONDecodeError as exc:
-            return {"ok": False, "args": args, "error": f"catalog was not valid JSON: {exc}", "stdout": run.stdout[-4000:]}
-        catalog = payload
-        while isinstance(catalog, dict):
-            nested_key = next((key for key in ("commands", "schemas", "result") if key in catalog), None)
-            if nested_key:
-                catalog = catalog[nested_key]
-            else:
-                catalog = {key: value for key, value in catalog.items() if key not in {"ok", "success", "version", "error", "description"}}
-                break
-        if isinstance(catalog, list):
-            names = [str(row.get("name") or row.get("command") or row.get("id")) if isinstance(row, dict) else str(row) for row in catalog]
-            count = len(catalog)
-        elif isinstance(catalog, dict):
-            names = list(map(str, catalog.keys()))
-            count = len(catalog)
-        else:
-            names = []
-            count = 0
-        return {"ok": count > 0, "args": args, "command_count": count, "command_names": names[:256]}
-    except Exception as exc:
+        names = _catalog_names(run["json"])
+        return {"ok": True, "args": args, "command_count": len(names), "command_names": names}
+    except ValueError as exc:
         return {"ok": False, "args": args, "error": str(exc)}
 
 
@@ -264,13 +254,19 @@ def probe(app: str, path: str | None) -> dict:
 
 def install(app: str, state_dir: Path, force: bool = False, timeout: float = 300) -> dict:
     """Install one official CLI release under a machine-local state directory."""
-    root = Path(state_dir) / "crafting-apps" / app
-    existing = discover(app, state_dir)
-    existing_probe = probe(app, existing) if existing else None
-    if existing_probe and existing_probe.get("available") and not force:
-        return {"app": app, "ok": True, "installed": False, "reused": True, "path": existing, "probe": existing_probe}
     result = {"app": app, "ok": False, "installed": False, "reused": False, "path": None}
     try:
+        state_dir = Path(state_dir).absolute()
+        state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        state_dir = private_state_directory(state_dir)
+        root = state_dir / "crafting-apps" / app
+        root.mkdir(parents=True, exist_ok=True)
+        contained_path(root, state_dir)
+        if not force:
+            existing = discover(app, state_dir)
+            if existing:
+                return {"app": app, "ok": True, "installed": False, "reused": True, "path": existing, "probe": probe(app, existing)}
+
         version = latest_version(APPS[app]["repo"])
         artifact = release_asset(app, version)
         tag = f"v{version}"
@@ -278,23 +274,23 @@ def install(app: str, state_dir: Path, force: bool = False, timeout: float = 300
         downloads = root / "downloads" / version
         archive = downloads / artifact
         checksums = downloads / "SHA256SUMS.txt"
-        if force or not archive.exists():
-            _download(f"{base}/{artifact}", archive, timeout)
-        if force or not checksums.exists():
-            _download(f"{base}/SHA256SUMS.txt", checksums, min(timeout, 120))
+        downloads.mkdir(parents=True, exist_ok=True)
+        contained_path(downloads, root)
+        # Always obtain the expected digest from the publisher before deciding
+        # whether cached archive bytes can be reused.
+        _download(f"{base}/SHA256SUMS.txt", checksums, min(timeout, 120))
         expected = _expected_checksum(checksums.read_text(encoding="utf-8"), artifact)
+        if force or archive.is_symlink() or not archive.is_file() or _sha256(archive) != expected:
+            _download(f"{base}/{artifact}", archive, timeout)
+        contained_path(archive, downloads)
         actual = _sha256(archive)
         if actual != expected:
             raise RuntimeError(f"Checksum mismatch for {artifact}: expected {expected}, got {actual}")
 
         releases = root / "releases"
         releases.mkdir(parents=True, exist_ok=True)
-        final = releases / version
-        # Never overwrite an installed release before the replacement is
-        # extracted and verified. A content-addressed directory also lets a
-        # forced reinstall of the same version coexist with its current copy.
-        if final.exists():
-            final = releases / f"{version}-{actual[:12]}-{uuid.uuid4().hex[:8]}"
+        contained_path(releases, root)
+        final = releases / f"{version}-{actual[:12]}-{uuid.uuid4().hex}"
         with tempfile.TemporaryDirectory(prefix=f".{app}-{version}-stage-", dir=str(releases)) as temp_raw:
             staged = Path(temp_raw)
             _extract(archive, staged)
@@ -303,26 +299,28 @@ def install(app: str, state_dir: Path, force: bool = False, timeout: float = 300
                 raise RuntimeError(f"{_binary_name(app)} was not present in {artifact}")
             if platform.system() != "Windows":
                 binary.chmod(binary.stat().st_mode | 0o700)
+            binary_relative = binary.relative_to(staged)
+            files_sha256 = release_hashes(staged)
             checked = probe(app, str(binary))
             if not checked.get("available"):
-                raise RuntimeError(f"Installed CLI failed its version probe: {checked.get('error') or checked.get('stderr')}")
+                raise RuntimeError(f"Installed CLI failed a capability probe: {checked}")
+            if release_hashes(staged) != files_sha256:
+                raise RuntimeError("Crafting CLI release files changed during validation")
             Path(temp_raw).replace(final)
-        binary = _find_in_tree(final, app)
-        if not binary:
-            raise RuntimeError(f"Validated CLI disappeared after installation: {final}")
+        binary = final / binary_relative
         manifest = {
-            "schema_version": 1,
+            "schema_version": 2,
             "app": app,
             "repo": APPS[app]["repo"],
             "version": version,
             "artifact": artifact,
             "sha256": actual,
             "path": str(binary),
+            "release": str(final),
+            "files_sha256": files_sha256,
         }
-        manifest_path = root / "install.json"
-        temporary_manifest = root / f"install.json.{uuid.uuid4().hex}.tmp"
-        temporary_manifest.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-        temporary_manifest.replace(manifest_path)
+        write_manifest(root / "install.json", manifest)
+        checked["path"] = str(binary)
         result.update({"ok": True, "installed": True, "version": version, "artifact": artifact, "sha256": actual, "path": str(binary), "probe": checked})
     except Exception as exc:
         result["error"] = str(exc)
@@ -340,22 +338,32 @@ def status(state_dir: Path | None = None) -> dict:
 
 def run_cli(path: str, argv: list[str], timeout: float = 3600, cwd: str | None = None) -> dict:
     try:
-        result = subprocess.run([path, *argv], cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
-        parsed = None
-        if result.stdout.strip():
-            try:
-                parsed = json.loads(result.stdout)
-            except json.JSONDecodeError:
-                pass
-        return {
-            "ok": result.returncode == 0,
-            "returncode": result.returncode,
-            "stdout": result.stdout[-32000:],
-            "stderr": result.stderr[-32000:],
-            "json": parsed,
-        }
-    except Exception as exc:
-        return {"ok": False, "error": str(exc)}
+        result = subprocess.run([path, *argv], cwd=cwd, text=True, encoding="utf-8", errors="strict",
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+    except (subprocess.TimeoutExpired, UnicodeError) as exc:
+        return {"ok": False, "outcome": "UNKNOWN_OUTCOME", "error": str(exc)}
+    except (OSError, ValueError) as exc:
+        return {"ok": False, "outcome": "NOT_DISPATCHED", "error": str(exc)}
+
+    parsed = None
+    error = f"Crafting CLI exited with status {result.returncode}" if result.returncode else None
+    output = result.stdout.lstrip()
+    if "--json" in argv or output.startswith(("{", "[")):
+        try:
+            parsed = _parse_json_object_or_array(output)
+            error = error or _payload_error(parsed)
+        except (ValueError, RecursionError) as exc:
+            error = error or f"Invalid Crafting CLI JSON: {exc}"
+    response = {
+        "ok": error is None,
+        "returncode": result.returncode,
+        "stdout": result.stdout[-32000:],
+        "stderr": result.stderr[-32000:],
+        "json": parsed,
+    }
+    if error:
+        response.update(outcome="UNKNOWN_OUTCOME", error=error)
+    return response
 
 
 def payload_succeeded(payload: dict) -> bool:

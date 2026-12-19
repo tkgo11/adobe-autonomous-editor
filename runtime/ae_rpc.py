@@ -6,38 +6,176 @@ not expressible here, the parent skill may generate a reviewed one-off JSX or us
 UI fallback, then verify the rendered result.
 """
 from __future__ import annotations
-import argparse, json, os, subprocess, time, uuid
-from pathlib import Path
+import argparse, json, math, platform, re, subprocess, tempfile, time, uuid
+from pathlib import Path, PurePosixPath
 
 JS_RUNTIME = r'''
 (function () {
   var PAYLOAD = __PAYLOAD__;
   var RESULT_FILE = __RESULT_FILE__;
-  var result = {ok:true, actions:[], error:null};
+  var EXECUTION_ID = "__EXECUTION_ID__";
+  var result = {ok:true, executionId:EXECUTION_ID, actions:[], error:null};
+  var ownedQueue = {};
+  var invocationProject = null, invocationSavedPath = null;
 
   function esc(s){return String(s).replace(/\\/g,"\\\\").replace(/\"/g,'\\"').replace(/[\x00-\x1f]/g,function(c){var n=c.charCodeAt(0);return n===10?"\\n":n===13?"\\r":n===9?"\\t":"\\u"+("0000"+n.toString(16)).slice(-4);}).replace(/\u2028/g,"\\u2028").replace(/\u2029/g,"\\u2029");}
   function stringify(x){
     if(x===null) return "null";
     var t=typeof x;
     if(t==="string") return '"'+esc(x)+'"';
-    if(t==="number"||t==="boolean") return String(x);
+    if(t==="number") return isFinite(x)?String(x):"null";
+    if(t==="boolean") return String(x);
+    if(t==="undefined") return "null";
     if(x instanceof Array){var a=[];for(var i=0;i<x.length;i++)a.push(stringify(x[i]));return "["+a.join(",")+"]";}
     var p=[];for(var k in x){if(x.hasOwnProperty(k))p.push('"'+esc(k)+'":'+stringify(x[k]));}return "{"+p.join(",")+"}";
   }
-  function writeResult(){var f=new File(RESULT_FILE);f.encoding="UTF-8";f.open("w");f.write(stringify(result));f.close();}
-  function comp(name){for(var i=1;i<=app.project.numItems;i++){var x=app.project.item(i);if(x instanceof CompItem && x.name===name)return x;}throw new Error("Comp not found: "+name);}
-  function item(name){for(var i=1;i<=app.project.numItems;i++){var x=app.project.item(i);if(x.name===name)return x;}throw new Error("Project item not found: "+name);}
-  function layer(c, spec){if(spec.index)return c.layer(Number(spec.index));if(spec.name)return c.layer(spec.name);throw new Error("Layer index/name required");}
-  function prop(root,path){var p=root;for(var i=0;i<path.length;i++){p=p.property(path[i]);if(!p)throw new Error("Property not found: "+path.slice(0,i+1).join(" / "));}return p;}
+  function writeResult(){
+    var target=new File(RESULT_FILE), staging=new File(RESULT_FILE+".part-"+EXECUTION_ID);
+    if(target.exists||staging.exists)throw new Error("Result path already exists");
+    staging.encoding="UTF-8";
+    if(!staging.open("w"))throw new Error("Could not open result staging file");
+    var written;
+    try{written=staging.write(stringify(result));}finally{if(!staging.close())throw new Error("Could not close result staging file");}
+    if(!written||target.exists||!staging.rename(target.name))throw new Error("Could not publish result file");
+  }
+  function projectIdentity(){
+    var p=app.project;
+    if(!p)return null;
+    return {path:p.file?p.file.fsName:null, revision:p.revision, itemCount:p.numItems, dirty:typeof p.dirty==="boolean"?p.dirty:null};
+  }
+  function pathKey(path){
+    var key=String(path);
+    return typeof $!=="undefined"&&/^Windows/i.test($.os)?key.replace(/\\/g,"/").toLowerCase():key;
+  }
+  function checkActiveProject(path){
+    var current=projectIdentity();
+    if(!current||!current.path||pathKey(current.path)!==pathKey(new File(path).fsName))throw new Error("Active AE project identity mismatch");
+    return current;
+  }
+  function requireReplaceableProject(){
+    var p=app.project;
+    // Project.dirty is undocumented and unavailable in some host versions. An unknown value cannot authorize a switch.
+    if(p&&(p.file||p.numItems!==0||p.dirty!==false||Number(p.renderQueue&&p.renderQueue.numItems||0)!==0)){
+      throw new Error("Project switch requires an empty, clean, untitled After Effects project");
+    }
+  }
+  function authorizedProject(){
+    var p=app.project;
+    if(!p)return false;
+    if(!p.file)return p===invocationProject;
+    var file=p.file;
+    if(file.alias){file=file.resolve();if(!file)return false;}
+    var active=pathKey(file.fsName);
+    if(PAYLOAD.jobRoot){
+      var root=pathKey(new File(PAYLOAD.jobRoot).fsName).replace(/\/$/,"");
+      return active.indexOf(root+"/")===0;
+    }
+    return (invocationSavedPath!==null&&active===invocationSavedPath)||
+      (PAYLOAD.expectedProjectPath&&active===pathKey(new File(PAYLOAD.expectedProjectPath).fsName));
+  }
+  function requireProjectScope(op){
+    if(op==="projectInfo"||op==="listEffects"||op==="listFonts"||op==="newProject"||op==="openProject")return;
+    if(!PAYLOAD.jobRoot&&(op==="inspectComp"||op==="inspectProperty"))return;
+    if(!authorizedProject())throw new Error("Active project is outside the authorized AE job or project identity");
+  }
+  function closeProject(){
+    var current=app.project;
+    if(!current||!current.file||current.dirty!==false)throw new Error("Project close requires a saved, clean checkpoint");
+    if(!current.close(CloseOptions.PROMPT_TO_SAVE_CHANGES))throw new Error("Project close was not confirmed");
+    if(app.project&&(app.project.file||app.project.numItems!==0))throw new Error("Project close postcondition failed");
+    invocationProject=null;invocationSavedPath=null;ownedQueue={};
+    return projectIdentity();
+  }
+  function projectItem(spec, onlyComp){
+    var query=typeof spec==="string"?{name:spec}:typeof spec==="number"?{id:spec}:spec;
+    if(!query||(query.id===undefined&&!query.name))throw new Error("Project item identity required");
+    var found=null;
+    for(var i=1;i<=app.project.numItems;i++){
+      var x=app.project.item(i);
+      if(onlyComp&&!(x instanceof CompItem))continue;
+      if(query.id!==undefined&&x.id!==query.id)continue;
+      if(query.name!==undefined&&x.name!==query.name)continue;
+      if(found)throw new Error("Ambiguous "+(onlyComp?"composition":"project item")+": "+query.name);
+      found=x;
+    }
+    if(!found)throw new Error((onlyComp?"Composition":"Project item")+" not found");
+    return found;
+  }
+  function comp(spec){return projectItem(spec,true);}
+  function item(spec){return projectItem(spec,false);}
+  function inspectComp(c){
+    var layers=[];
+    for(var i=1;i<=c.numLayers;i++){
+      var l=c.layer(i), effects=l.property?l.property("ADBE Effect Parade"):null, names=[];
+      if(effects)for(var j=1;j<=effects.numProperties;j++){
+        var effect=effects.property(j);
+        names.push({name:effect.name,matchName:effect.matchName,enabled:effect.enabled});
+      }
+      layers.push({id:l.id,index:i,name:l.name,inPoint:l.inPoint,outPoint:l.outPoint,startTime:l.startTime,enabled:l.enabled,parentId:l.parent?l.parent.id:null,effects:names});
+    }
+    return {id:c.id,name:c.name,width:c.width,height:c.height,pixelAspect:c.pixelAspect,duration:c.duration,frameDuration:c.frameDuration,layers:layers};
+  }
+  function layer(c,spec){
+    var index=spec.index===undefined?null:Number(spec.index), found=null;
+    if(spec.layerId===undefined&&index===null&&!spec.name)throw new Error("Layer identity required");
+    if(index!==null&&(!isFinite(index)||Math.floor(index)!==index||index<1||index>c.numLayers))throw new Error("Layer index out of range");
+    for(var i=index||1;i<=(index||c.numLayers);i++){
+      var candidate=c.layer(i);
+      if(spec.layerId!==undefined&&candidate.id!==spec.layerId)continue;
+      if(spec.name!==undefined&&candidate.name!==spec.name)continue;
+      if(found)throw new Error("Ambiguous layer: "+spec.name);
+      found=candidate;
+    }
+    if(!found)throw new Error("Layer not found");
+    return found;
+  }
+  function propertyNamed(property,name){
+    if(typeof name!=="string")return false;
+    var key=name.toLowerCase();
+    return (typeof property.name==="string"&&property.name.toLowerCase()===key)||
+      (typeof property.matchName==="string"&&property.matchName.toLowerCase()===key);
+  }
+  function propertySelection(parent,selector,label,expectedName){
+    if(!parent||!parent.property)throw new Error(label+" has no matching property group");
+    var found=null;
+    if(typeof selector==="number"){
+      if(!isFinite(selector)||Math.floor(selector)!==selector||selector<1)throw new Error(label+" index out of range");
+      found=parent.property(selector);
+      if(found&&expectedName!==undefined&&!propertyNamed(found,expectedName)){
+        throw new Error(label+" index no longer matches the expected name");
+      }
+    }else if(typeof selector==="string"&&selector){
+      for(var i=1;i<=parent.numProperties;i++){
+        var child=parent.property(i);
+        if(!child||(!propertyNamed(child,selector)))continue;
+        if(found)throw new Error("Ambiguous "+label+": "+selector);
+        found=child;
+      }
+      // AE exposes native named groups such as Layer Transform outside the index enumeration.
+      if(!found)found=parent.property(selector);
+    }
+    if(!found)throw new Error(label+" not found: "+selector);
+    return found;
+  }
+  function prop(root,path){
+    var p=root;
+    for(var i=0;i<path.length;i++)p=propertySelection(p,path[i],"property "+path.slice(0,i+1).join(" / "));
+    return p;
+  }
   function arr(v){return v instanceof Array?v:[v];}
   function shapeFrom(a){
     var sh=new Shape(); sh.vertices=a.vertices||[]; sh.inTangents=a.inTangents||[]; sh.outTangents=a.outTangents||[]; sh.closed=a.closed!==false; return sh;
   }
   function targetMask(l,a){
-    var masks=l.property("ADBE Mask Parade"); var m=a.maskIndex?masks.property(Number(a.maskIndex)):masks.property(a.maskName); if(!m)throw new Error("Mask not found"); return m;
+    var masks=l.property("ADBE Mask Parade");
+    return propertySelection(masks,a.maskIndex===undefined?a.maskName:Number(a.maskIndex),"mask",a.maskName);
   }
   function interpolation(name){
-    var n=String(name||"LINEAR").toUpperCase(); if(n==="HOLD")return KeyframeInterpolationType.HOLD; if(n==="BEZIER")return KeyframeInterpolationType.BEZIER; return KeyframeInterpolationType.LINEAR;
+    var n=String(name===undefined?"LINEAR":name).toUpperCase();
+    if(n==="HOLD")return KeyframeInterpolationType.HOLD;
+    if(n==="BEZIER")return KeyframeInterpolationType.BEZIER;
+    if(n==="LINEAR")return KeyframeInterpolationType.LINEAR;
+    throw new Error("Invalid keyframe interpolation: "+name);
   }
   function easeArray(v){
     var src=v instanceof Array?v:[v]; var out=[]; for(var i=0;i<src.length;i++){var x=src[i];out.push(new KeyframeEase(Number(x.speed||0),Number(x.influence||33.333)));}return out;
@@ -46,12 +184,12 @@ JS_RUNTIME = r'''
     if(name===undefined)return null; var n=String(name).toUpperCase();
     if(ParagraphJustification[n]!==undefined)return ParagraphJustification[n];
     if(ParagraphJustification[n+"_JUSTIFY"]!==undefined)return ParagraphJustification[n+"_JUSTIFY"];
-    return null;
+    throw new Error("Invalid text justification: "+name);
   }
   function maskMode(name){
     if(name===undefined)return null; var n=String(name).toUpperCase();
     if(MaskMode[n]!==undefined)return MaskMode[n];
-    return null;
+    throw new Error("Invalid mask mode: "+name);
   }
   function trackMatteType(name){
     if(name===undefined||typeof TrackMatteType==="undefined")return null; var n=String(name).toUpperCase();
@@ -70,21 +208,244 @@ JS_RUNTIME = r'''
     var j=textJustification(a.justification); if(j!==null)td.justification=j;
     tp.setValue(td);
   }
+  function nativeValue(p,v){
+    var kind=p.propertyValueType;
+    if(kind===PropertyValueType.SHAPE){
+      if(!v||!(v.vertices instanceof Array))throw new Error("Shape value requires vertices");
+      return shapeFrom(v);
+    }
+    if(kind===PropertyValueType.TEXT_DOCUMENT){
+      if(typeof v==="string")return new TextDocument(v);
+      if(!v||typeof v.text!=="string")throw new Error("TextDocument value requires text");
+      var doc=new TextDocument(v.text), fields=["font","fontSize","fillColor","strokeColor","applyFill","applyStroke","strokeWidth","tracking"];
+      for(var i=0;i<fields.length;i++)if(v[fields[i]]!==undefined)doc[fields[i]]=v[fields[i]];
+      var j=textJustification(v.justification);
+      if(j!==null)doc.justification=j;
+      return doc;
+    }
+    if(kind===PropertyValueType.MARKER){
+      if(!v||typeof v.comment!=="string")throw new Error("MarkerValue requires a comment string");
+      var marker=new MarkerValue(v.comment), fields=["chapter","url","frameTarget","cuePointName","duration","eventCuePoint"];
+      for(var i=0;i<fields.length;i++)if(v[fields[i]]!==undefined)marker[fields[i]]=v[fields[i]];
+      return marker;
+    }
+    if(kind===PropertyValueType.CUSTOM_VALUE||kind===PropertyValueType.NO_VALUE)throw new Error("Unsupported native property value type");
+    return v;
+  }
+  function equalValue(a,b){
+    if(typeof a==="number"&&typeof b==="number")return Math.abs(a-b)<=0.00001;
+    if(a instanceof Array&&b instanceof Array){
+      if(a.length!==b.length)return false;
+      for(var i=0;i<a.length;i++)if(!equalValue(a[i],b[i]))return false;
+      return true;
+    }
+    return a===b;
+  }
+  function checkNativeValue(p,actual,expected,input){
+    var fields, kind=p.propertyValueType;
+    if(kind===PropertyValueType.SHAPE)fields=["vertices","inTangents","outTangents","closed"];
+    else if(kind===PropertyValueType.TEXT_DOCUMENT)fields=["text","font","fontSize","fillColor","strokeColor","applyFill","applyStroke","strokeWidth","tracking","justification"];
+    else if(kind===PropertyValueType.MARKER)fields=["comment","chapter","url","frameTarget","cuePointName","duration","eventCuePoint"];
+    else return equalValue(actual,expected);
+    if(!actual)return false;
+    for(var i=0;i<fields.length;i++){
+      var field=fields[i];
+      if((field==="text"||field==="comment"||field==="vertices"||typeof input==="object"&&input[field]!==undefined)&&!equalValue(actual[field],expected[field]))return false;
+    }
+    return true;
+  }
+  function serializeValue(kind,value){
+    if(kind===PropertyValueType.SHAPE)return {vertices:value.vertices,inTangents:value.inTangents,outTangents:value.outTangents,closed:value.closed};
+    if(kind===PropertyValueType.TEXT_DOCUMENT)return {text:value.text,font:value.font,fontSize:value.fontSize};
+    if(kind===PropertyValueType.MARKER)return {comment:value.comment,chapter:value.chapter,url:value.url,frameTarget:value.frameTarget,cuePointName:value.cuePointName,duration:value.duration,eventCuePoint:value.eventCuePoint};
+    return value;
+  }
+  function inspectProperty(p){
+    var kind=p.propertyValueType;
+    if(kind===undefined||kind===PropertyValueType.NO_VALUE||kind===PropertyValueType.CUSTOM_VALUE)throw new Error("Property snapshot does not support this value type");
+    var keys=[];
+    for(var i=1;i<=p.numKeys;i++)keys.push({index:i,time:p.keyTime(i),value:serializeValue(kind,p.keyValue(i))});
+    return {name:p.name,matchName:p.matchName,valueType:String(kind),value:serializeValue(kind,p.value),keys:keys,
+      expression:p.canSetExpression?{source:p.expression,enabled:p.expressionEnabled,error:p.expressionError}:null};
+  }
+  function writeValue(p,input,time){
+    var value=nativeValue(p,input), actual;
+    if(time!==undefined){
+      var seconds=Number(time);
+      if(!isFinite(seconds))throw new Error("Invalid property time");
+      p.setValueAtTime(seconds,value);
+      actual=p.keyValue(keyIndex(p,{time:seconds}));
+    }else{
+      p.setValue(value);
+      actual=p.valueAtTime?p.valueAtTime(0,true):p.value;
+    }
+    if(!checkNativeValue(p,actual,value,input))throw new Error("Property value did not match readback");
+  }
+  function keyIndex(p,spec){
+    var key=spec.keyIndex!==undefined?Number(spec.keyIndex):p.nearestKeyIndex(Number(spec.time));
+    if(!isFinite(key)||Math.floor(key)!==key||key<1||key>p.numKeys)throw new Error("Keyframe index out of range");
+    if(spec.keyIndex===undefined&&!equalValue(p.keyTime(key),Number(spec.time)))throw new Error("No keyframe at the requested time");
+    return key;
+  }
+  function setExpression(p,a){
+    if(!p.canSetExpression||typeof a.expression!=="string")throw new Error("Property does not accept an expression string");
+    var previous=p.expression, wasEnabled=p.expressionEnabled, desired=a.enabled!==false&&a.expression!=="";
+    try{
+      p.expression=a.expression;
+      if(p.expressionError)throw new Error(p.expressionError);
+      p.expressionEnabled=desired;
+      if(p.expressionError||p.expression!==a.expression||p.expressionEnabled!==desired)throw new Error(p.expressionError||"Expression readback mismatch");
+    }catch(err){
+      try{
+        p.expression=previous;
+        p.expressionEnabled=wasEnabled;
+        if(p.expression!==previous||p.expressionEnabled!==wasEnabled)throw new Error("Expression restoration readback mismatch");
+      }catch(restoreError){throw new Error(String(err)+"; expression restoration failed: "+String(restoreError));}
+      throw err;
+    }
+  }
   function setTransform(l,a){
     var tr=l.property("ADBE Transform Group");
     if(a.anchorPoint!==undefined)tr.property("ADBE Anchor Point").setValue(a.anchorPoint);
     if(a.position!==undefined)tr.property("ADBE Position").setValue(a.position);
     if(a.scale!==undefined)tr.property("ADBE Scale").setValue(a.scale);
-    if(a.rotation!==undefined){var r=tr.property("ADBE Rotate Z")||tr.property("ADBE Rotation");if(r)r.setValue(a.rotation);}
+    if(a.rotation!==undefined){var r=tr.property("ADBE Rotate Z")||tr.property("ADBE Rotation");if(!r)throw new Error("Rotation property not found");r.setValue(a.rotation);}
     if(a.opacity!==undefined)tr.property("ADBE Opacity").setValue(a.opacity);
   }
+  function selectQueueItem(index){
+    var queue=app.project.renderQueue, n=Number(index===undefined?1:index);
+    if(!isFinite(n)||Math.floor(n)!==n||n<1||n>queue.numItems)throw new Error("Render queue index out of range");
+    var entry=queue.item(n), identity=ownedQueue[n];
+    if(!identity||identity.compId!==entry.comp.id)throw new Error("Queued item is outside this execution");
+    return entry;
+  }
+  function setRenderOutput(rq,moduleNumber,path){
+    var target=new File(path), om=rq.outputModule(moduleNumber);
+    om.file=target;
+    if(!om.file||pathKey(om.file.fsName)!==pathKey(target.fsName))throw new Error("Render output path not applied");
+    return pathKey(target.fsName);
+  }
+  function renderOwnedQueue(){
+    var queue=app.project.renderQueue, pending=[], paths={}, i,j;
+    for(i=1;i<=queue.numItems;i++){
+      var rq=queue.item(i);
+      if(!rq.render&&rq.status!==RQItemStatus.QUEUED)continue;
+      selectQueueItem(i);
+      if(rq.status!==RQItemStatus.QUEUED)throw new Error("Job render item is not ready");
+      var outputs=[];
+      for(j=1;j<=rq.numOutputModules;j++){
+        var file=rq.outputModule(j).file, key=file?pathKey(file.fsName):null;
+        var approved=ownedQueue[i].paths[j];
+        if(!file||!key||key!==approved||file.exists||/\[#+\]/.test(file.name)||paths["$"+key])throw new Error("Render requires a distinct, explicit, new single-file output per module");
+        paths["$"+key]=true;
+        outputs.push(file.fsName);
+      }
+      if(!outputs.length)throw new Error("Queued item has no output module");
+      pending.push({index:i,compId:rq.comp.id,paths:outputs});
+    }
+    if(!pending.length)throw new Error("No execution-owned render items are ready");
+    queue.render();
+    var evidence=[];
+    for(i=0;i<pending.length;i++){
+      var row=pending[i];
+      if(selectQueueItem(row.index).status!==RQItemStatus.DONE)throw new Error("Render queue item did not complete: "+row.index);
+      for(j=0;j<row.paths.length;j++){
+        var artifact=new File(row.paths[j]);
+        if(!artifact.exists||artifact.length<=0)throw new Error("Rendered artifact missing or empty: "+row.paths[j]);
+        evidence.push({queueIndex:row.index,compId:row.compId,path:artifact.fsName,size:artifact.length});
+      }
+    }
+    return evidence;
+  }
+  function saveProject(file){
+    var current=projectIdentity();
+    if(!file&&!current.path)throw new Error("Untitled project requires an explicit saveAs path");
+    var target=file||new File(current.path);
+    if(file&&target.exists&&(!current.path||pathKey(target.fsName)!==pathKey(current.path)))throw new Error("Refusing to overwrite another project");
+    if(file)app.project.save(target);else app.project.save();
+    var verified=checkActiveProject(target.fsName);
+    if(!target.exists||target.length<=0||verified.dirty===true)throw new Error("Project save did not produce a usable checkpoint");
+    invocationProject=app.project;invocationSavedPath=pathKey(verified.path);
+    return verified;
+  }
+  function executeVerifiedMenu(a){
+    if(a.authorized!==true||!a.expect||a.expect.activeItemId===undefined)throw new Error("Menu command requires operator authorization and expected active item ID");
+    var before=app.project.activeItem;
+    if(before&&before.id===a.expect.activeItemId)throw new Error("Menu command success state already exists");
+    var id=a.commandId!==undefined?Number(a.commandId):app.findMenuCommandId(a.commandName);
+    if(!isFinite(id)||Math.floor(id)!==id||id<=0)throw new Error("Menu command not found: "+a.commandName);
+    app.executeCommand(id);
+    var active=app.project.activeItem;
+    if(!active||active.id!==a.expect.activeItemId)throw new Error("Menu command postcondition did not match");
+    return {activeItemId:active.id};
+  }
+  function catalogPage(action, total){
+    var offset=action.offset===undefined?0:action.offset;
+    var limit=action.limit===undefined?100:action.limit;
+    return {available:true, offset:offset, limit:limit, total:total, items:[]};
+  }
+  function inspectEffects(action){
+    var effects=app.effects;
+    if(!effects||typeof effects.length!=="number")return {available:false, reason:"Host does not report the installed effect catalog"};
+    var page=catalogPage(action,effects.length);
+    for(var i=page.offset;i<effects.length&&page.items.length<page.limit;i++){
+      var effect=effects[i];
+      page.items.push({matchName:effect.matchName,displayName:effect.displayName,category:effect.category,version:effect.version});
+    }
+    return page;
+  }
+  function inspectFonts(action){
+    if(!app.fonts||!app.fonts.allFonts)return {available:false, reason:"Fonts API requires a compatible After Effects host"};
+    var families=app.fonts.allFonts, total=0;
+    for(var i=0;i<families.length;i++)total+=families[i].length;
+    var page=catalogPage(action,total), index=0;
+    for(i=0;i<families.length&&page.items.length<page.limit;i++){
+      for(var j=0;j<families[i].length&&page.items.length<page.limit;j++,index++){
+        if(index<page.offset)continue;
+        var font=families[i][j];
+        page.items.push({postScriptName:font.postScriptName,familyName:font.familyName,styleName:font.styleName});
+      }
+    }
+    return page;
+  }
+  function inspectRenderQueue(action){
+    var queue=app.project.renderQueue, page=catalogPage(action,queue.numItems);
+    for(var i=page.offset+1;i<=queue.numItems&&page.items.length<page.limit;i++){
+      var row=queue.item(i), modules=[];
+      for(var j=1;j<=row.numOutputModules;j++){
+        var module=row.outputModule(j);
+        modules.push({index:j,path:module.file?module.file.fsName:null,templates:module.templates});
+      }
+      page.items.push({index:i,compId:row.comp.id,compName:row.comp.name,status:row.status,
+        render:row.render,templates:row.templates,outputModules:modules});
+    }
+    return page;
+  }
   function doAction(a){
-    var c,l,p,e,rq,om,indices;
+    var c,l,p,e,rq,om,indices,details={op:a.op,ok:true};
     switch(a.op){
-      case "newProject": if(app.project)app.project.close(CloseOptions.DO_NOT_SAVE_CHANGES);app.newProject();break;
-      case "openProject": app.open(new File(a.path));break;
-      case "save": app.project.save();break;
-      case "saveAs": app.project.save(new File(a.path));break;
+      case "projectInfo": details.project=projectIdentity();details.hostVersion=app.version;details.hostBuild=app.buildName;break;
+      case "listEffects": details.effects=inspectEffects(a);break;
+      case "listFonts": details.fonts=inspectFonts(a);break;
+      case "inspectRenderQueue": details.renderQueue=inspectRenderQueue(a);break;
+      case "inspectComp": details.composition=inspectComp(comp(a.comp));break;
+      case "inspectProperty": c=comp(a.comp);l=layer(c,a);details.property=inspectProperty(prop(l,a.path));break;
+      case "newProject":
+        requireReplaceableProject();
+        if(!app.newProject()||!app.project||app.project.file||app.project.numItems!==0)throw new Error("New project was not created");
+        invocationProject=app.project;invocationSavedPath=null;ownedQueue={};details.project=projectIdentity();break;
+      case "openProject":
+        var source=new File(a.path), current=projectIdentity();
+        if(!current||!current.path||pathKey(current.path)!==pathKey(source.fsName)){
+          requireReplaceableProject();
+          if(!source.exists||!app.open(source))throw new Error("Project could not be opened: "+a.path);
+          details.project=checkActiveProject(source.fsName);
+          invocationProject=app.project;invocationSavedPath=pathKey(details.project.path);ownedQueue={};
+        }else details.project=current;
+        break;
+      case "closeProject": details.project=closeProject();break;
+      case "save": details.project=saveProject(null);break;
+      case "saveAs": details.project=saveProject(new File(a.path));break;
       case "importFile":
         var io=new ImportOptions(new File(a.path)); if(a.sequence!==undefined)io.sequence=!!a.sequence; var it=app.project.importFile(io); if(a.name)it.name=a.name; break;
       case "createFolder": app.project.items.addFolder(a.name);break;
@@ -103,20 +464,25 @@ JS_RUNTIME = r'''
         if(a.threeDLayer!==undefined)l.threeDLayer=!!a.threeDLayer;if(a.motionBlur!==undefined)l.motionBlur=!!a.motionBlur;if(a.adjustmentLayer!==undefined)l.adjustmentLayer=!!a.adjustmentLayer;
         if(a.guideLayer!==undefined)l.guideLayer=!!a.guideLayer;if(a.shy!==undefined)l.shy=!!a.shy;if(a.solo!==undefined)l.solo=!!a.solo;if(a.enabled!==undefined)l.enabled=!!a.enabled;
         if(a.collapseTransformation!==undefined)l.collapseTransformation=!!a.collapseTransformation;if(a.locked!==undefined)l.locked=!!a.locked;if(a.audioEnabled!==undefined)l.audioEnabled=!!a.audioEnabled;
-        if(a.label!==undefined)l.label=Number(a.label);if(a.blendingMode!==undefined&&BlendingMode[String(a.blendingMode)])l.blendingMode=BlendingMode[String(a.blendingMode)];break;
+        if(a.label!==undefined)l.label=Number(a.label);if(a.blendingMode!==undefined){var blend=BlendingMode[String(a.blendingMode)];if(blend===undefined)throw new Error("Invalid blending mode: "+a.blendingMode);l.blendingMode=blend;}break;
       case "setTextDocument": c=comp(a.comp);l=layer(c,a);setTextDoc(l,a);break;
-      case "setProperty": c=comp(a.comp);l=layer(c,a);p=prop(l,a.path);if(a.time!==undefined)p.setValueAtTime(Number(a.time),a.value);else p.setValue(a.value);break;
+      case "setProperty": c=comp(a.comp);l=layer(c,a);p=prop(l,a.path);writeValue(p,a.value,a.time);break;
       case "addProperty": c=comp(a.comp);l=layer(c,a);var pg=prop(l,a.parentPath||[]);if(!pg.canAddProperty||!pg.canAddProperty(a.matchName))throw new Error("Cannot add property: "+a.matchName);var np=pg.addProperty(a.matchName);if(a.propertyName)np.name=a.propertyName;break;
       case "removeProperty": c=comp(a.comp);l=layer(c,a);p=prop(l,a.path);p.remove();break;
       case "duplicateProperty": c=comp(a.comp);l=layer(c,a);p=prop(l,a.path);if(!p.duplicate)throw new Error("Property cannot be duplicated");p.duplicate();break;
       case "moveProperty": c=comp(a.comp);l=layer(c,a);p=prop(l,a.path);if(!p.moveTo)throw new Error("Property cannot be moved");p.moveTo(Number(a.index));break;
-      case "setExpression": c=comp(a.comp);l=layer(c,a);p=prop(l,a.path);p.expression=a.expression;p.expressionEnabled=a.enabled!==false;break;
-      case "addKeyframe": c=comp(a.comp);l=layer(c,a);p=prop(l,a.path);p.setValueAtTime(Number(a.time),a.value);break;
-      case "removeKeyframe": c=comp(a.comp);l=layer(c,a);p=prop(l,a.path);p.removeKey(Number(a.keyIndex));break;
-      case "setKeyframeInterpolation": c=comp(a.comp);l=layer(c,a);p=prop(l,a.path);var ki=a.keyIndex?Number(a.keyIndex):p.nearestKeyIndex(Number(a.time));p.setInterpolationTypeAtKey(ki,interpolation(a.inType),interpolation(a.outType||a.inType));break;
-      case "setKeyframeEase": c=comp(a.comp);l=layer(c,a);p=prop(l,a.path);var kei=a.keyIndex?Number(a.keyIndex):p.nearestKeyIndex(Number(a.time));p.setTemporalEaseAtKey(kei,easeArray(a.inEase||{speed:0,influence:33.333}),easeArray(a.outEase||a.inEase||{speed:0,influence:33.333}));break;
-      case "setSpatialTangents": c=comp(a.comp);l=layer(c,a);p=prop(l,a.path);var ksi=a.keyIndex?Number(a.keyIndex):p.nearestKeyIndex(Number(a.time));p.setSpatialTangentsAtKey(ksi,a.inTangent,a.outTangent);break;
-      case "addMask": c=comp(a.comp);l=layer(c,a);var mg=l.property("ADBE Mask Parade");var mk=mg.addProperty("Mask");if(a.maskName)mk.name=a.maskName;var md=maskMode(a.mode);if(md!==null)mk.maskMode=md;if(a.inverted!==undefined)mk.inverted=!!a.inverted;if(a.shape)mk.property("ADBE Mask Shape").setValue(shapeFrom(a.shape));break;
+      case "setExpression": c=comp(a.comp);l=layer(c,a);p=prop(l,a.path);setExpression(p,a);break;
+      case "addKeyframe": c=comp(a.comp);l=layer(c,a);p=prop(l,a.path);writeValue(p,a.value,a.time);break;
+      case "removeKeyframe": c=comp(a.comp);l=layer(c,a);p=prop(l,a.path);var keys=p.numKeys;p.removeKey(keyIndex(p,a));if(p.numKeys!==keys-1)throw new Error("Keyframe removal not verified");break;
+      case "setKeyframeInterpolation":
+        c=comp(a.comp);l=layer(c,a);p=prop(l,a.path);
+        var inType=interpolation(a.inType), outType=interpolation(a.outType===undefined?a.inType:a.outType), ki=keyIndex(p,a);
+        if(!p.isInterpolationTypeValid(inType)||!p.isInterpolationTypeValid(outType))throw new Error("Interpolation unsupported by property");
+        p.setInterpolationTypeAtKey(ki,inType,outType);
+        if(p.keyInInterpolationType(ki)!==inType||p.keyOutInterpolationType(ki)!==outType)throw new Error("Keyframe interpolation readback mismatch");break;
+      case "setKeyframeEase": c=comp(a.comp);l=layer(c,a);p=prop(l,a.path);p.setTemporalEaseAtKey(keyIndex(p,a),easeArray(a.inEase||{speed:0,influence:33.333}),easeArray(a.outEase||a.inEase||{speed:0,influence:33.333}));break;
+      case "setSpatialTangents": c=comp(a.comp);l=layer(c,a);p=prop(l,a.path);p.setSpatialTangentsAtKey(keyIndex(p,a),a.inTangent,a.outTangent);break;
+      case "addMask": c=comp(a.comp);l=layer(c,a);var md=maskMode(a.mode), mg=l.property("ADBE Mask Parade"), mk=mg.addProperty("Mask");if(a.maskName)mk.name=a.maskName;if(md!==null)mk.maskMode=md;if(a.inverted!==undefined)mk.inverted=!!a.inverted;if(a.shape)writeValue(mk.property("ADBE Mask Shape"),a.shape);break;
       case "setMaskPath": c=comp(a.comp);l=layer(c,a);var mm=targetMask(l,a);p=mm.property("ADBE Mask Shape");if(a.time!==undefined)p.setValueAtTime(Number(a.time),shapeFrom(a.shape));else p.setValue(shapeFrom(a.shape));break;
       case "setMaskProperties": c=comp(a.comp);l=layer(c,a);var mp=targetMask(l,a);if(a.opacity!==undefined)mp.property("ADBE Mask Opacity").setValue(Number(a.opacity));if(a.feather!==undefined)mp.property("ADBE Mask Feather").setValue(a.feather);if(a.expansion!==undefined)mp.property("ADBE Mask Offset").setValue(Number(a.expansion));if(a.inverted!==undefined)mp.inverted=!!a.inverted;break;
       case "enableTimeRemap": c=comp(a.comp);l=layer(c,a);l.timeRemapEnabled=a.enabled!==false;break;
@@ -124,7 +490,10 @@ JS_RUNTIME = r'''
       case "setCompProperties": c=comp(a.comp);if(a.duration!==undefined)c.duration=Number(a.duration);if(a.frameRate!==undefined)c.frameRate=Number(a.frameRate);if(a.displayStartTime!==undefined)c.displayStartTime=Number(a.displayStartTime);if(a.motionBlur!==undefined)c.motionBlur=!!a.motionBlur;break;
       case "addMarker": c=comp(a.comp);l=layer(c,a);p=l.property("ADBE Marker");var mv=new MarkerValue(a.comment||"");if(a.chapter)mv.chapter=a.chapter;if(a.url)mv.url=a.url;p.setValueAtTime(Number(a.time),mv);break;
       case "addEffect": c=comp(a.comp);l=layer(c,a);e=l.property("ADBE Effect Parade").addProperty(a.matchName);if(a.name)e.name=a.name;break;
-      case "setEffectProperty": c=comp(a.comp);l=layer(c,a);var fx=l.property("ADBE Effect Parade");e=a.effectIndex?fx.property(Number(a.effectIndex)):fx.property(a.effectName);if(!e)throw new Error("Effect not found");p=e.property(a.property);if(!p)throw new Error("Effect property not found: "+a.property);if(a.time!==undefined)p.setValueAtTime(Number(a.time),a.value);else p.setValue(a.value);break;
+      case "setEffectProperty":
+        c=comp(a.comp);l=layer(c,a);var fx=l.property("ADBE Effect Parade");
+        e=propertySelection(fx,a.effectIndex===undefined?a.effectName:Number(a.effectIndex),"effect",a.effectName);
+        p=propertySelection(e,a.property,"effect property");writeValue(p,a.value,a.time);break;
       case "precompose": c=comp(a.comp);indices=arr(a.layerIndices);c.layers.precompose(indices,a.name,a.moveAllAttributes!==false);break;
       case "duplicateLayer": c=comp(a.comp);l=layer(c,a);l.duplicate();break;
       case "removeLayer": c=comp(a.comp);l=layer(c,a);l.remove();break;
@@ -134,27 +503,58 @@ JS_RUNTIME = r'''
       case "setTrackMatte": c=comp(a.comp);l=layer(c,a);var matte=layer(c,{name:a.matteName,index:a.matteIndex});var mt=trackMatteType(a.matteType);if(!l.setTrackMatte||mt===null)throw new Error("Track matte API unavailable");l.setTrackMatte(matte,mt);break;
       case "removeTrackMatte": c=comp(a.comp);l=layer(c,a);if(!l.removeTrackMatte)throw new Error("Track matte API unavailable");l.removeTrackMatte();break;
       case "queueRender":
-        c=comp(a.comp);rq=app.project.renderQueue.items.add(c);if(a.renderSettingsTemplate)rq.applyTemplate(a.renderSettingsTemplate);om=rq.outputModule(1);if(a.outputModuleTemplate)om.applyTemplate(a.outputModuleTemplate);if(a.outputPath)om.file=new File(a.outputPath);break;
-      case "setRenderQueueItem": rq=app.project.renderQueue.item(Number(a.itemIndex||1));if(!rq)throw new Error("Render queue item not found");if(a.render!==undefined)rq.render=!!a.render;if(a.timeSpanStart!==undefined)rq.timeSpanStart=Number(a.timeSpanStart);if(a.timeSpanDuration!==undefined)rq.timeSpanDuration=Number(a.timeSpanDuration);if(a.skipFrames!==undefined)rq.skipFrames=Number(a.skipFrames);if(a.settings)rq.setSettings(a.settings);break;
-      case "setOutputModule": rq=app.project.renderQueue.item(Number(a.itemIndex||1));if(!rq)throw new Error("Render queue item not found");om=rq.outputModule(Number(a.outputModuleIndex||1));if(a.template)om.applyTemplate(a.template);if(a.path)om.file=new File(a.path);if(a.settings)om.setSettings(a.settings);break;
-      case "renderQueueRender": app.project.renderQueue.render();break;
-      case "executeMenuCommand": var id=a.commandId!==undefined?Number(a.commandId):app.findMenuCommandId(a.commandName);if(!id)throw new Error("Menu command not found: "+a.commandName);app.executeCommand(id);break;
+        c=comp(a.comp);var queue=app.project.renderQueue, previousCount=queue.numItems;
+        rq=queue.items.add(c);
+        if(!rq||queue.numItems!==previousCount+1||rq.comp.id!==c.id)throw new Error("Render queue addition not verified");
+        if(a.renderSettingsTemplate)rq.applyTemplate(a.renderSettingsTemplate);
+        om=rq.outputModule(1);if(a.outputModuleTemplate)om.applyTemplate(a.outputModuleTemplate);
+        ownedQueue[queue.numItems]={compId:c.id,paths:{}};
+        if(a.outputPath){ownedQueue[queue.numItems].paths[1]=setRenderOutput(rq,1,a.outputPath);}
+        details.queueIndex=queue.numItems;break;
+      case "setRenderQueueItem": rq=selectQueueItem(a.itemIndex);if(a.render!==undefined)rq.render=!!a.render;if(a.timeSpanStart!==undefined)rq.timeSpanStart=Number(a.timeSpanStart);if(a.timeSpanDuration!==undefined)rq.timeSpanDuration=Number(a.timeSpanDuration);if(a.skipFrames!==undefined)rq.skipFrames=Number(a.skipFrames);if(a.settings)rq.setSettings(a.settings);break;
+      case "setOutputModule":
+        var itemNumber=Number(a.itemIndex===undefined?1:a.itemIndex), moduleNumber=Number(a.outputModuleIndex===undefined?1:a.outputModuleIndex);
+        rq=selectQueueItem(itemNumber);
+        if(!isFinite(moduleNumber)||Math.floor(moduleNumber)!==moduleNumber||moduleNumber<1||moduleNumber>rq.numOutputModules)throw new Error("Output module index out of range");
+        om=rq.outputModule(moduleNumber);
+        if(a.template)om.applyTemplate(a.template);
+        if(a.settings)om.setSettings(a.settings);
+        if(a.path)ownedQueue[itemNumber].paths[moduleNumber]=setRenderOutput(rq,moduleNumber,a.path);
+        break;
+      case "renderQueueRender": details.artifacts=renderOwnedQueue();break;
+      case "executeMenuCommand": details.state=executeVerifiedMenu(a);break;
       default: throw new Error("Unsupported AE action: "+a.op);
     }
-    return {op:a.op,ok:true};
+    return details;
   }
 
+  var openedUndo=false, currentAction=null;
   try{
-    app.beginUndoGroup(PAYLOAD.undoGroup||"Autonomous Editor");
-    for(var i=0;i<PAYLOAD.actions.length;i++) result.actions.push(doAction(PAYLOAD.actions[i]));
-    app.endUndoGroup();
+    if(PAYLOAD.expectedProjectPath)checkActiveProject(PAYLOAD.expectedProjectPath);
+    for(var i=0;i<PAYLOAD.actions.length;i++){
+      var nextAction=PAYLOAD.actions[i];
+      requireProjectScope(nextAction.op);
+      currentAction=nextAction;
+      var standalone=/^(newProject|openProject|closeProject|save|saveAs|renderQueueRender|projectInfo|listEffects|listFonts|inspectRenderQueue|inspectComp|inspectProperty)$/.test(currentAction.op);
+      if(standalone&&openedUndo){openedUndo=false;app.endUndoGroup();}
+      if(!standalone&&!openedUndo){app.beginUndoGroup(PAYLOAD.undoGroup||"Autonomous Editor");openedUndo=true;}
+      result.actions.push(doAction(currentAction));
+      currentAction=null;
+    }
   }catch(err){
-    try{app.endUndoGroup();}catch(_){}
     result.ok=false;result.error=String(err);result.line=err.line||null;
+    result.failedAction=currentAction?currentAction.op:null;
+    result.outcome=currentAction||result.actions.length?"UNKNOWN_OUTCOME":"FAILED";
+  }finally{
+    if(openedUndo){
+      try{app.endUndoGroup();}catch(undoError){result.ok=false;result.outcome="UNKNOWN_OUTCOME";result.undoError=String(undoError);}
+    }
   }
-  try{writeResult();}catch(_){}
+  writeResult();
 })();
 '''
+
+SUPPORTED_OPERATIONS = frozenset(re.findall(r'case "([A-Za-z]+)":', JS_RUNTIME))
 
 def _js_safe(s: str) -> str:
     # U+2028/U+2029 are line terminators in ExtendScript (ES3): a raw occurrence inside a
@@ -162,29 +562,160 @@ def _js_safe(s: str) -> str:
     return s.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
 
 def js_string(s: str) -> str:
-    return _js_safe(json.dumps(str(s).replace("\\", "/"), ensure_ascii=False))
+    return _js_safe(json.dumps(str(s), ensure_ascii=False))
 
-def compile_jsx(plan: dict, result_file: Path) -> str:
-    payload = _js_safe(json.dumps(plan, ensure_ascii=False, separators=(",", ":")))
-    # Replace __RESULT_FILE__ first: payload text is inserted verbatim afterwards, so
-    # plan content can never be rewritten by a later placeholder substitution.
-    return JS_RUNTIME.replace("__RESULT_FILE__", js_string(str(result_file))).replace("__PAYLOAD__", payload)
+def _managed_path(value: object, root: Path, field: str) -> str:
+    if not isinstance(value, str) or not value or not Path(value).is_absolute():
+        raise ValueError(f"{field} must be an absolute path inside jobRoot")
+    resolved = Path(value).resolve()
+    if resolved == root or not resolved.is_relative_to(root):
+        raise ValueError(f"{field} escapes jobRoot")
+    return str(resolved)
 
-def dispatch(afterfx: str, jsx_path: Path, result_path: Path, timeout: float) -> dict:
+
+def _prepare_plan(plan: dict, *, allow_menu_commands: bool = False) -> dict:
+    if not isinstance(plan, dict) or not isinstance(plan.get("actions"), list):
+        raise ValueError("AE plan requires an actions array")
+    if not all(isinstance(action, dict) and isinstance(action.get("op"), str) and action["op"] for action in plan["actions"]):
+        raise ValueError("Every AE action requires a nonempty operation name")
+    for action in plan["actions"]:
+        op = action["op"]
+        if op not in SUPPORTED_OPERATIONS:
+            raise ValueError(f"Unsupported AE action: {op}")
+        if op in {"listEffects", "listFonts", "inspectRenderQueue"}:
+            for name, low, high in (("offset", 0, 100000), ("limit", 1, 500)):
+                if name in action and (type(action[name]) is not int or not low <= action[name] <= high):
+                    raise ValueError(f"{op} {name} must be an integer from {low} to {high}")
+        if op == "executeMenuCommand" and action.get("authorized") is True and not allow_menu_commands:
+            raise ValueError("AE menu commands require separate operator authorization")
+        if op in {"setProperty", "addKeyframe", "inspectProperty", "setExpression"}:
+            path = action.get("path")
+            if not isinstance(path, list) or not path or not all(
+                isinstance(part, str) and part or type(part) is int and part > 0 for part in path
+            ):
+                raise ValueError(f"{op} requires a nonempty native property path")
+        if op in {"setProperty", "addKeyframe", "setEffectProperty"} and "value" not in action:
+            raise ValueError(f"{op} requires value")
+        if op == "addKeyframe" or "time" in action:
+            seconds = action.get("time")
+            if type(seconds) not in {int, float} or not -1e308 <= seconds <= 1e308:
+                raise ValueError(f"{op} requires finite numeric time")
+        if op in {"openProject", "saveAs", "importFile"} and (not isinstance(action.get("path"), str) or not action["path"].strip()):
+            raise ValueError(f"{op} requires a nonempty file path")
+    if "expectedProjectPath" in plan and (
+        not isinstance(plan["expectedProjectPath"], str) or not plan["expectedProjectPath"].strip()
+    ):
+        raise ValueError("expectedProjectPath must be a nonempty project path")
+    if "jobRoot" not in plan:
+        return plan
+    root_value = plan["jobRoot"]
+    if not isinstance(root_value, str) or not Path(root_value).is_absolute():
+        raise ValueError("jobRoot must be an absolute directory path")
+    root = Path(root_value).resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError("jobRoot must be a directory")
+    checked = {**plan, "jobRoot": str(root), "actions": []}
+    if "expectedProjectPath" in plan:
+        checked["expectedProjectPath"] = _managed_path(plan["expectedProjectPath"], root, "expectedProjectPath")
+    path_fields = {"openProject": "path", "saveAs": "path", "queueRender": "outputPath", "setOutputModule": "path"}
+    for action in plan["actions"]:
+        field = path_fields.get(action["op"])
+        if field is not None and field in action:
+            action = {**action, field: _managed_path(action[field], root, field)}
+        checked["actions"].append(action)
+    return checked
+
+
+def _compiled_script(plan: dict, result_file: Path, execution_id: str) -> str:
+    if "jobRoot" in plan:
+        _managed_path(str(result_file), Path(plan["jobRoot"]), "result file")
+    replacements = {
+        "__PAYLOAD__": _js_safe(json.dumps(plan, ensure_ascii=False, allow_nan=False, separators=(",", ":"))),
+        "__RESULT_FILE__": js_string(str(result_file)),
+        "__EXECUTION_ID__": execution_id,
+    }
+    return re.sub(r"__PAYLOAD__|__RESULT_FILE__|__EXECUTION_ID__", lambda match: replacements[match[0]], JS_RUNTIME)
+
+
+def compile_jsx(plan: dict, result_file: Path, *, allow_menu_commands: bool = False) -> str:
+    prepared = _prepare_plan(plan, allow_menu_commands=allow_menu_commands)
+    return _compiled_script(prepared, result_file, uuid.uuid4().hex)
+
+
+def dispatch_command(afterfx: str, jsx_path: Path, *, system: str) -> list[str]:
+    if system == "Windows":
+        return [afterfx, "-r", str(jsx_path.resolve())]
+    if system == "Darwin":
+        bundle = next((path for path in PurePosixPath(afterfx).parents if path.suffix == ".app"), None)
+        if bundle is None or not bundle.is_absolute() or any(char in str(bundle) for char in "\n\r\0"):
+            raise ValueError("macOS dispatch requires an absolute After Effects app bundle path")
+        app_path = js_string(str(bundle))
+        script = (
+            "on run argv\n"
+            "  set scriptFile to POSIX file (item 1 of argv) as alias\n"
+            "  with timeout of 86400 seconds\n"
+            f"    tell application {app_path} to DoScriptFile scriptFile\n"
+            "  end timeout\n"
+            "end run"
+        )
+        return ["/usr/bin/osascript", "-e", script, str(jsx_path.resolve())]
+    raise ValueError(f"After Effects JSX dispatch is unavailable on {system}")
+
+
+def dispatch(afterfx: str, jsx_path: Path, result_path: Path, timeout: float, *, allow_menu_commands=False) -> dict:
+    def failure(code: str, message: str, outcome: str = "FAILED") -> dict:
+        return {"ok": False, "code": code, "error": message, "outcome": outcome, "resultFile": str(result_path)}
+
+    if result_path.exists() or result_path.is_symlink():
+        return failure("RESULT_EXISTS", "Refusing to overwrite an existing AE result file")
+    if not math.isfinite(timeout) or timeout <= 0:
+        return failure("INVALID_TIMEOUT", "AE timeout must be positive and finite")
     try:
-        result_path.unlink(missing_ok=True)
-    except Exception:
-        pass
-    subprocess.Popen([afterfx, "-r", str(jsx_path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if result_path.exists():
+        jsx = jsx_path.read_text(encoding="utf-8")
+        match = re.match(r'\n\(function \(\) \{\n  var PAYLOAD = ([^\n]+);\n  var RESULT_FILE = ([^\n]+);\n  var EXECUTION_ID = "([0-9a-f]{32})";', jsx)
+        if not match:
+            raise ValueError("JSX was not generated by the AE action compiler")
+        plan, declared_result, execution_id = json.loads(match[1]), json.loads(match[2]), match[3]
+        if declared_result != str(result_path) or _compiled_script(_prepare_plan(plan, allow_menu_commands=allow_menu_commands), result_path, execution_id) != jsx:
+            raise ValueError("JSX does not match its generated action plan and result path")
+    except (OSError, ValueError) as exc:
+        return failure("INVALID_DISPATCH", str(exc))
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="aae-ae-dispatch-") as directory:
+            immutable_script = Path(directory).resolve() / "dispatch.jsx"
+            immutable_script.write_text(jsx, encoding="utf-8")
+            command = dispatch_command(afterfx, immutable_script, system=platform.system())
+            process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return wait_for_result(process, result_path, plan, execution_id, timeout, failure)
+    except (OSError, ValueError) as exc:
+        return failure("LAUNCH_FAILED", str(exc))
+
+
+def wait_for_result(process, result_path, plan, execution_id, timeout, failure):
+    deadline = time.monotonic() + timeout
+    observed_error = None
+    while time.monotonic() < deadline:
+        if result_path.is_file() and not result_path.is_symlink():
             try:
-                return json.loads(result_path.read_text(encoding="utf-8-sig"))
-            except Exception:
-                pass
-        time.sleep(0.25)
-    return {"ok": False, "error": f"Timed out waiting for AE result after {timeout}s", "resultFile": str(result_path)}
+                result = json.loads(result_path.read_text(encoding="utf-8-sig"))
+                if not isinstance(result, dict) or result.get("executionId") != execution_id:
+                    raise ValueError("AE result execution ID mismatch")
+                if not isinstance(result.get("ok"), bool) or not isinstance(result.get("actions"), list):
+                    raise ValueError("Malformed AE result envelope")
+                if result["ok"]:
+                    actual = [row.get("op") if isinstance(row, dict) and row.get("ok") is True else None for row in result["actions"]]
+                    if actual != [row["op"] for row in plan["actions"]]:
+                        raise ValueError("AE result operation list mismatch")
+                return result
+            except (OSError, ValueError) as exc:
+                observed_error = str(exc)
+        exit_code = process.poll()
+        if exit_code not in (None, 0):
+            return failure("BRIDGE_ERROR", f"AE dispatcher exited with status {exit_code}", "UNKNOWN_OUTCOME")
+        time.sleep(max(0, min(0.1, deadline - time.monotonic())))
+    detail = f"; last rejected response: {observed_error}" if observed_error else ""
+    return failure("TIMEOUT", f"Timed out waiting for AE result after {timeout}s{detail}", "UNKNOWN_OUTCOME")
 
 def main():
     ap = argparse.ArgumentParser()
@@ -194,17 +725,24 @@ def main():
     ap.add_argument("--result")
     ap.add_argument("--timeout", type=float, default=120)
     ap.add_argument("--compile-only", action="store_true")
+    ap.add_argument("--authorize-menu-command", action="store_true", help="Approve the named AE menu command in this reviewed local plan")
     ns = ap.parse_args()
     plan_path = Path(ns.plan).resolve(); plan = json.loads(plan_path.read_text(encoding="utf-8"))
     work = plan_path.parent
     result = Path(ns.result).resolve() if ns.result else work / f"ae-result-{uuid.uuid4().hex}.json"
     jsx = Path(ns.out_jsx).resolve() if ns.out_jsx else work / f"ae-job-{uuid.uuid4().hex}.jsx"
-    jsx.write_text(compile_jsx(plan, result), encoding="utf-8")
+    try:
+        source = compile_jsx(plan, result, allow_menu_commands=ns.authorize_menu_command)
+        with jsx.open("x", encoding="utf-8") as handle:
+            handle.write(source)
+    except (OSError, ValueError) as exc:
+        print(json.dumps({"ok": False, "code": "INVALID_PLAN", "error": str(exc)}, ensure_ascii=False))
+        raise SystemExit(2)
     if ns.compile_only:
         print(json.dumps({"ok": True, "jsx": str(jsx), "result": str(result)}, indent=2)); return
     if not ns.afterfx:
         raise SystemExit("--afterfx is required unless --compile-only is used")
-    output = dispatch(ns.afterfx, jsx, result, ns.timeout)
+    output = dispatch(ns.afterfx, jsx, result, ns.timeout, allow_menu_commands=ns.authorize_menu_command)
     print(json.dumps(output, indent=2, ensure_ascii=False))
     raise SystemExit(0 if output.get("ok") else 2)
 

@@ -55,6 +55,37 @@ function Test-SkillRuntime([string]$Target) {
   }
 }
 
+function Test-SkillArchive([string]$Archive) {
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $package = [System.IO.Compression.ZipFile]::OpenRead($Archive)
+  $members = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+  $expandedSize = [long]0
+  try {
+    foreach ($entry in $package.Entries) {
+      $name = $entry.FullName.Replace('\', '/')
+      $directory = $name.EndsWith('/')
+      $normalized = $name.TrimEnd('/')
+      $kind = ($entry.ExternalAttributes -shr 16) -band 0xF000
+      if (($kind -ne 0) -and (($directory -and ($kind -ne 0x4000)) -or ((-not $directory) -and ($kind -ne 0x8000)))) {
+        throw 'Skill archive contains a link or special entry.'
+      }
+      if (($normalized -ne 'adobe-autonomous-editor-main') -and (-not $normalized.StartsWith('adobe-autonomous-editor-main/'))) {
+        throw 'Skill archive contains a path outside its package root.'
+      }
+      foreach ($part in $normalized.Split('/')) {
+        if (($part -eq '') -or ($part -match '[. ]$|[:*?"<>|\x00-\x1f]') -or ($part -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)')) {
+          throw 'Skill archive contains an unsafe path.'
+        }
+      }
+      if (-not $members.Add($normalized)) { throw 'Skill archive contains a duplicate path.' }
+      $expandedSize += $entry.Length
+      if (($members.Count -gt 10000) -or ($expandedSize -gt 200MB)) { throw 'Skill archive exceeds extraction limits.' }
+    }
+  } finally {
+    $package.Dispose()
+  }
+}
+
 function Install-Fresh([string]$Target) {
   if($git) {
     & $git.Source clone --depth 1 $Repo $Target
@@ -65,7 +96,9 @@ function Install-Fresh([string]$Target) {
   $archive = Join-Path $env:TEMP ("adobe-autonomous-editor-" + $token + ".zip")
   $expanded = Join-Path $env:TEMP ("adobe-autonomous-editor-install-" + $token)
   try {
-    Invoke-WebRequest "https://github.com/tkgo11/adobe-autonomous-editor/archive/refs/heads/main.zip" -OutFile $archive -UseBasicParsing
+    Invoke-WebRequest "https://github.com/tkgo11/adobe-autonomous-editor/archive/refs/heads/main.zip" -OutFile $archive -UseBasicParsing -TimeoutSec 300 -MaximumRedirection 5
+    if ((Get-Item -LiteralPath $archive).Length -gt 50MB) { throw 'Skill archive exceeds its download size limit.' }
+    Test-SkillArchive $archive
     Expand-Archive -LiteralPath $archive -DestinationPath $expanded -Force
     $source = Join-Path $expanded "adobe-autonomous-editor-main"
     Test-SkillPackage $source
@@ -109,12 +142,34 @@ function Install-Transactionally {
   }
 }
 
+function Update-GitInstall {
+  $changes = & $git.Source -C $destination status --porcelain
+  if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the installed checkout.' }
+  if ($changes) { throw "Installed checkout has local changes: $destination" }
+  & $git.Source -C $destination fetch --no-tags $Repo refs/heads/main
+  if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the official revision.' }
+  $revision = & $git.Source -C $destination rev-parse --verify 'FETCH_HEAD^{commit}'
+  if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the official revision.' }
+  & $git.Source -C $destination merge-base --is-ancestor HEAD $revision
+  if ($LASTEXITCODE -ne 0) { throw "Installed checkout cannot fast-forward to $revision." }
+  $stage = Join-Path $skillsRoot ('.' + $SkillName + '.verify.' + [guid]::NewGuid().ToString('N'))
+  & $git.Source -C $destination worktree add --detach $stage $revision
+  if ($LASTEXITCODE -ne 0) { throw 'Could not stage the official revision.' }
+  try {
+    Test-SkillPackage $stage
+    Test-SkillRuntime $stage
+    & $git.Source -C $destination merge --ff-only $revision
+    if ($LASTEXITCODE -ne 0) { throw 'Could not update the installed checkout.' }
+  } finally {
+    & $git.Source -C $destination worktree remove --force $stage
+  }
+}
+
 if (Test-Path -LiteralPath $destination) {
   $gitDir = Join-Path $destination ".git"
   if ((Test-Path -LiteralPath $gitDir) -and $git) {
     Write-Host "Updating existing skill at $destination"
-    & $git.Source -C $destination pull --ff-only
-    if ($LASTEXITCODE -ne 0) { throw "git pull failed." }
+    Update-GitInstall
   } elseif ($Force -or (Test-Path (Join-Path $destination ".installed-from-archive"))) {
     Write-Host "Staging and replacing existing non-git directory at $destination"
     Install-Transactionally
@@ -127,7 +182,6 @@ if (Test-Path -LiteralPath $destination) {
 }
 
 Test-SkillPackage $destination
-Test-SkillRuntime $destination
 
 Write-Host ""
 Write-Host "Installed successfully: $destination" -ForegroundColor Green

@@ -31,29 +31,34 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-archive_install() {
+archive_install() (
   local destination="$1" temp archive source
   temp=$(mktemp -d)
+  trap 'rm -rf -- "$temp"' EXIT
   archive="$temp/skill.tar.gz"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "https://github.com/tkgo11/adobe-autonomous-editor/archive/refs/heads/main.tar.gz" -o "$archive"
+    curl -fsSL --proto '=https' --proto-redir '=https' --max-time 300 --max-filesize 52428800 \
+      "https://github.com/tkgo11/adobe-autonomous-editor/archive/refs/heads/main.tar.gz" -o "$archive" || return 1
   elif command -v wget >/dev/null 2>&1; then
-    wget -q "https://github.com/tkgo11/adobe-autonomous-editor/archive/refs/heads/main.tar.gz" -O "$archive"
+    wget -q --https-only --timeout=30 --tries=2 \
+      "https://github.com/tkgo11/adobe-autonomous-editor/archive/refs/heads/main.tar.gz" -O "$archive" || return 1
   else
     echo "Git or a system HTTP client (curl/wget) is required to install the skill." >&2
     return 1
   fi
-  if tar -tzf "$archive" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
-    echo "Refusing unsafe skill archive paths." >&2
-    return 1
-  fi
-  tar -xzf "$archive" -C "$temp"
+  tar -tzf "$archive" | awk '
+    /(^\/|(^|\/)\.\.(\/|$)|\\|:)/ { invalid = 1 }
+    !/^adobe-autonomous-editor-main\// { invalid = 1 }
+    seen[$0]++ { invalid = 1 }
+    END { exit invalid || NR == 0 }' || { echo "Refusing unsafe skill archive paths." >&2; return 1; }
+  tar -tvzf "$archive" | awk '
+    !/^[-d]/ { invalid = 1 }
+    END { exit invalid || NR == 0 }' || { echo "Refusing skill archive links or special entries." >&2; return 1; }
+  tar -xzf "$archive" -C "$temp" || return 1
   source="$temp/adobe-autonomous-editor-main"
   [[ -f "$source/SKILL.md" ]] || { echo "Downloaded skill archive is incomplete." >&2; return 1; }
-  mv "$source" "$destination"
-  : > "$destination/.installed-from-archive"
-  rm -rf "$temp"
-}
+  mv "$source" "$destination" && : > "$destination/.installed-from-archive"
+)
 
 validate_install() {
   local target="$1"
@@ -122,7 +127,8 @@ replace_transactionally() {
     mv "$DEST" "$backup"
   fi
   if mv "$stage" "$DEST"; then
-    [[ -e "$backup" ]] && rm -rf "$backup"
+    if [[ -e "$backup" ]]; then rm -rf "$backup"; fi
+    return 0
   else
     [[ -e "$backup" ]] && mv "$backup" "$DEST"
     [[ -e "$stage" ]] && rm -rf "$stage"
@@ -130,10 +136,29 @@ replace_transactionally() {
   fi
 }
 
+update_git_install() (
+  local staging revision
+  if [[ -n $(git -C "$DEST" status --porcelain) ]]; then
+    echo "Installed checkout has local changes: $DEST" >&2
+    return 1
+  fi
+  git -C "$DEST" fetch --no-tags "$REPO" refs/heads/main || return 1
+  revision=$(git -C "$DEST" rev-parse --verify 'FETCH_HEAD^{commit}') || return 1
+  if ! git -C "$DEST" merge-base --is-ancestor HEAD "$revision"; then
+    echo "Installed checkout cannot fast-forward to $revision." >&2
+    return 1
+  fi
+  staging=$(mktemp -d "$SKILLS_ROOT/.${SKILL_NAME}.verify.XXXXXX") || return 1
+  trap 'git -C "$DEST" worktree remove --force "$staging" 2>/dev/null || rmdir "$staging" 2>/dev/null || true' EXIT
+  git -C "$DEST" worktree add --detach "$staging" "$revision" || return 1
+  validate_install "$staging" && validate_runtime "$staging" || return 1
+  git -C "$DEST" merge --ff-only "$revision"
+)
+
 if [[ -e "$DEST" ]]; then
   if [[ -d "$DEST/.git" ]] && command -v git >/dev/null 2>&1; then
     echo "Updating existing skill at $DEST"
-    git -C "$DEST" pull --ff-only
+    update_git_install
   elif [[ "$FORCE" -eq 1 || -f "$DEST/.installed-from-archive" ]]; then
     echo "Staging and replacing existing non-git directory at $DEST"
     replace_transactionally
@@ -148,7 +173,6 @@ else
 fi
 
 validate_install "$DEST"
-validate_runtime "$DEST"
 
 cat <<EOF
 

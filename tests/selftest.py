@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import hashlib
 import io
@@ -180,7 +181,8 @@ def main():
             if download:
                 raise RuntimeError("transfer failed")
             return {"title": "Licensed clip", "license": "CC BY 4.0"}
-    with tempfile.TemporaryDirectory() as media_dir, patch.dict(sys.modules, {"yt_dlp": SimpleNamespace(YoutubeDL=FailedTransfer)}):
+    with tempfile.TemporaryDirectory() as media_dir, patch.dict(sys.modules, {"yt_dlp": SimpleNamespace(YoutubeDL=FailedTransfer)}), \
+            patch.object(asset_download, "require_public_endpoint"):
         try:
             asset_download.download("https://example.com/clip", Path(media_dir))
             raise AssertionError("failed transfer was accepted")
@@ -189,7 +191,7 @@ def main():
 
     class ReplacingTransfer:
         def __init__(self, options):
-            check(options.get("overwrites") is True, "invalid cached files would not be replaced")
+            check(options.get("overwrites") is False, "fresh download should preserve unrelated files")
             self.path = Path(options["outtmpl"].replace("%(extractor_key)s", "Example").replace("%(id)s", "42").replace("%(ext)s", "mp4"))
         def __enter__(self):
             return self
@@ -203,12 +205,14 @@ def main():
             return {"id": "42", "extractor_key": "Example", "ext": "mp4"}
         def prepare_filename(self, info):
             return str(self.path)
-    with tempfile.TemporaryDirectory() as media_dir, patch.dict(sys.modules, {"yt_dlp": SimpleNamespace(YoutubeDL=ReplacingTransfer)}):
+    with tempfile.TemporaryDirectory() as media_dir, patch.dict(sys.modules, {"yt_dlp": SimpleNamespace(YoutubeDL=ReplacingTransfer)}), \
+            patch.object(asset_download, "require_public_endpoint"):
         stale = Path(media_dir) / "source/downloads/Example/42.mp4"
         stale.parent.mkdir(parents=True)
         stale.write_bytes(b"corrupt")
         result = asset_download.download("https://example.com/clip", Path(media_dir))
-        check(Path(result["paths"][0]).read_bytes() == b"valid-media", "invalid cache path was not replaced")
+        check(Path(result["paths"][0]).read_bytes() == b"valid-media", "fresh download did not produce the media")
+        check(stale.read_bytes() == b"corrupt", "fresh download modified an existing file")
 
     # Paid search results must remain candidates unless the account has a
     # redownloadable, non-comp license for that exact asset.
@@ -336,7 +340,7 @@ def main():
     requirements = (ROOT / "runtime/requirements.txt").read_text(encoding="utf-8")
     check("static-ffmpeg" not in requirements, "unverified macOS ffmpeg dependency must not be installed")
     unix_provisioner = (ROOT / "scripts/provision_python.sh").read_text(encoding="utf-8")
-    check(".stage.XXXXXX" in unix_provisioner and 'rm -rf -- "$EXTRACTED"' in unix_provisioner and 'mv "$STAGED" "$EXTRACTED"' in unix_provisioner, "Unix uv extraction is not transactionally recoverable")
+    check("aae-uv-bootstrap.XXXXXX" in unix_provisioner and 'trap cleanup_stage EXIT' in unix_provisioner and 'tar -xOzf "$ARCHIVE" "$MEMBER"' in unix_provisioner, "Unix uv extraction does not use a fresh, cleaned staging directory and a single verified member")
     check('test_pip_venv "$CACHED_PYTHON"' in unix_provisioner and 'python install --reinstall 3.12' in unix_provisioner, "Unix cached Python reuse does not repair incomplete interpreters")
     check(toolchain._btbn_asset() is None or toolchain._btbn_asset().startswith("ffmpeg-master-latest-"), "managed ffmpeg asset selection failed")
     check(toolchain._btbn_asset(system="Linux", machine="x86_64", libc="musl") is None, "musl Linux must not select a glibc BtbN build")
@@ -347,8 +351,9 @@ def main():
     check(bootstrap._runtime_imports("nt") == ("websockets", "jsonschema", "psutil", "pywinauto", "pyautogui"), "Windows runtime reuse probe omitted desktop dependencies")
     check(bootstrap._runtime_imports("posix") == ("websockets", "jsonschema", "psutil"), "non-Windows runtime probe includes Windows-only dependencies")
     with tempfile.TemporaryDirectory() as state_test_temp:
-        readonly_home = Path(state_test_temp) / "readonly-home"
-        fallback_temp = Path(state_test_temp) / "fallback-temp"
+        state_root = Path(state_test_temp).resolve()
+        readonly_home = state_root / "readonly-home"
+        fallback_temp = state_root / "fallback-temp"
         fallback_temp.mkdir()
         original_access = os.access
         with mock.patch.object(initializer.Path, "home", return_value=readonly_home):
@@ -360,10 +365,10 @@ def main():
         if os.name != "nt":
             check(fallback_one.stat().st_mode & 0o777 == 0o700, "machine state fallback is not private to the current user")
         if os.name != "nt":
-            link_temp = Path(state_test_temp) / "link-temp"
+            link_temp = state_root / "link-temp"
             link_temp.mkdir()
             planted = link_temp / initializer._fallback_machine_state_dir().name
-            attacker_dir = Path(state_test_temp) / "attacker-state"
+            attacker_dir = state_root / "attacker-state"
             attacker_dir.mkdir()
             planted.symlink_to(attacker_dir, target_is_directory=True)
             with mock.patch.object(initializer.Path, "home", return_value=readonly_home):
@@ -380,8 +385,8 @@ def main():
     check(os.environ.get("PATH", "") == original_path, "unvalidated tool environment changed PATH")
 
     with tempfile.TemporaryDirectory() as managed_temp:
-        managed_job = Path(managed_temp) / "managed-media-job"
-        state_dir = Path(managed_temp) / "machine-state"
+        managed_job = Path(managed_temp).resolve() / "managed-media-job"
+        state_dir = Path(managed_temp).resolve() / "machine-state"
         state_dir.mkdir()
         os.chmod(state_dir, 0o700)
         managed_bin = state_dir / "toolchain/ffmpeg/releases/test/bin"
@@ -393,8 +398,10 @@ def main():
             executable.write_text("#!/bin/sh\nexit 0\n")
             executable.chmod(0o755)
             env_tools[name] = str(executable)
-            hashes[name] = hashlib.sha256(executable.read_bytes()).hexdigest()
-        (state_dir / "toolchain/ffmpeg/manifest.json").write_text(json.dumps({"paths": env_tools, "sha256": hashes}))
+            hashes[f"bin/{executable.name}"] = hashlib.sha256(executable.read_bytes()).hexdigest()
+        (state_dir / "toolchain/ffmpeg/manifest.json").write_text(json.dumps({
+            "schema_version": 2, "paths": env_tools, "files_sha256": hashes, "release": str(managed_bin.parent)
+        }))
         (managed_job / "plans").mkdir(parents=True)
         (managed_job / "analysis").mkdir(parents=True)
         managed_environment = managed_job / "analysis/environment.json"
@@ -411,9 +418,10 @@ def main():
         try:
             os.environ["PATH"] = original_path
             os.environ["AAE_JOB_ROOT"] = str(managed_job)
-            restored = toolchain.restore_job_media_path(None, (source_bundle / "media.mov",))
-            check(restored == str(managed_environment.resolve()), "standalone command did not discover its job environment")
-            check(str(managed_bin.resolve()) in os.environ["PATH"].split(os.pathsep), "standalone command did not restore verified managed media tools")
+            with mock.patch.dict(os.environ, {"AAE_STATE_DIR": str(state_dir)}):
+                restored = toolchain.restore_job_media_path(None, (source_bundle / "media.mov",))
+                check(restored == str(managed_environment.resolve()), "standalone command did not discover its job environment")
+                check(str(managed_bin.resolve()) in os.environ["PATH"].split(os.pathsep), "standalone command did not restore verified managed media tools")
         finally:
             os.environ["PATH"] = original_path
             if original_job_root is None:
@@ -475,12 +483,13 @@ def main():
 
     # AE JSX generation: payload text must survive placeholder substitution and
     # ES3 line terminators must be escaped.
+    jsx_result_path = Path(tempfile.gettempdir()).resolve() / "ae-result-selftest.json"
     jsx_src = ae_rpc.compile_jsx(
         {"actions": [{"op": "addTextLayer", "comp": "C", "text": "literal __RESULT_FILE__ and \u2028sep"}]},
-        Path("/tmp/ae-result-selftest.json"),
+        jsx_result_path,
     )
     check("__RESULT_FILE__" in jsx_src, "payload placeholder text was rewritten")
-    check(jsx_src.count("/tmp/ae-result-selftest.json") == 1, "result path must appear exactly once")
+    check(jsx_src.count(ae_rpc.js_string(str(jsx_result_path))) == 1, "result path must appear exactly once")
     check("\u2028" not in jsx_src and "\\u2028" in jsx_src, "U+2028 must be escaped in generated JSX")
 
     for ext, want in {".mxf": "video", ".r3d": "video", ".braw": "video", ".mts": "video",
@@ -499,34 +508,39 @@ def main():
     check(lufs == -14.2 and peak == -1.5, "qc loudness parse failed")
 
     with tempfile.TemporaryDirectory() as td_raw:
-        td = Path(td_raw)
+        # Temporary roots on macOS and Windows can contain platform symlinks or
+        # short names; runtime state checks require the canonical directory.
+        td = Path(td_raw).resolve()
         secret = "selftest-secret"
-
-        # A version-compatible Python that cannot create a pip-enabled venv
-        # must be skipped in favor of the managed interpreter.
         fake_bin = td / "fake-python-bin"
         fake_bin.mkdir()
-        fake_python = fake_bin / "python3"
-        fake_python.write_text("#!/bin/sh\ncase \"$1\" in -c) printf '%s\\n' \"$0\"; exit 0;; esac\nexit 1\n")
-        fake_python.chmod(0o755)
-        (fake_bin / "python").symlink_to(fake_python)
-        python_job = td / "python-job"
-        managed_python = python_job / "runtime/python-base/current/bin/python3"
-        managed_python.parent.mkdir(parents=True)
-        managed_python.write_text(
-            "#!/bin/sh\ncase \"$1\" in\n"
-            "-c) exit 0;;\n"
-            "-m) if [ \"$2\" = venv ]; then mkdir -p \"$3/bin\"; cp \"$0\" \"$3/bin/python\"; exit 0; fi; "
-            "if [ \"$2\" = pip ]; then exit 0; fi;;\n"
-            "esac\nexit 1\n"
-        )
-        managed_python.chmod(0o755)
-        python_probe = subprocess.run(
-            ["bash", str(ROOT / "scripts/provision_python.sh"), str(python_job)],
-            env={**os.environ, "PATH": os.pathsep.join([str(fake_bin), os.environ.get("PATH", "")])},
-            text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
-        check(python_probe.returncode == 0 and python_probe.stdout.strip() == str(managed_python), "Python without working venv support was accepted")
+
+        if os.name == "posix":
+            # A version-compatible Python that cannot create a pip-enabled venv
+            # must be skipped in favor of the managed interpreter.
+            fake_python = fake_bin / "python3"
+            fake_python.write_text("#!/bin/sh\ncase \"$1\" in -c) printf '%s\\n' \"$0\"; exit 0;; esac\nexit 1\n")
+            fake_python.chmod(0o755)
+            (fake_bin / "python").symlink_to(fake_python)
+            python_job = td / "python-job"
+            managed_python = python_job / "runtime/python-base/current/bin/python3"
+            managed_python.parent.mkdir(parents=True)
+            managed_python.write_text(
+                "#!/bin/sh\ncase \"$1\" in\n"
+                "-c) exit 0;;\n"
+                "-m) if [ \"$2\" = venv ]; then mkdir -p \"$3/bin\"; cp \"$0\" \"$3/bin/python\"; exit 0; fi; "
+                "if [ \"$2\" = pip ]; then exit 0; fi;;\n"
+                "esac\nexit 1\n"
+            )
+            managed_python.chmod(0o755)
+            python_probe = subprocess.run(
+                ["bash", str(ROOT / "scripts/provision_python.sh"), str(python_job)],
+                env={**os.environ, "PATH": os.pathsep.join([str(fake_bin), os.environ.get("PATH", "")])},
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            check(python_probe.returncode == 0 and python_probe.stdout.strip() == str(managed_python), "Python without working venv support was accepted")
+        else:
+            skip("Unix Python fallback shell fixture", "requires POSIX shell interpreter paths")
 
         # An interrupted venv may have a Python executable but no pip. A
         # retry must rebuild it before treating the job as initialized.
@@ -550,7 +564,10 @@ def main():
         # The standalone transcription entry point must provision the optional
         # backend on auto, while an explicit whisper CLI must bypass it.
         media = td / "speech.wav"
-        media.write_bytes(b"")
+        import wave
+        with wave.open(str(media), "wb") as speech:
+            speech.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+            speech.writeframes(b"\0" * 16000)
         previous_argv = sys.argv
         previous_ensure = transcribe.ensure_transcription_runtime
         previous_faster = transcribe.faster_whisper
@@ -648,6 +665,9 @@ def main():
             desktop_driver.shutil.which = lambda name: "/usr/sbin/screencapture" if name == "screencapture" else original_which(name)
             def fake_capture(command, **kwargs):
                 screenshot_commands.append(command)
+                Path(command[-1]).write_bytes(base64.b64decode(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9RYVFHYAAAAASUVORK5CYII="
+                ))
                 return subprocess.CompletedProcess(command, 0, "", "")
             desktop_driver.subprocess.run = fake_capture
             screenshot_result = desktop_driver._run_steps_macos([
@@ -660,7 +680,7 @@ def main():
             desktop_driver.subprocess.run = original_run
             desktop_driver.shutil.which = original_which
         check(all(row["ok"] for row in screenshot_result), "macOS window screenshot failed")
-        check(screenshot_commands and screenshot_commands[0][1:4] == ["-x", "-l", "4242"], "macOS window screenshot did not target AXWindowNumber")
+        check(screenshot_commands and screenshot_commands[0][1:6] == ["-x", "-t", "png", "-l", "4242"], "macOS window screenshot did not target AXWindowNumber")
 
         if sys.platform != "win32":
             fake_cli = td / "filmcraft-cli"
@@ -692,7 +712,12 @@ def main():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(fake_cli.read_text(encoding="utf-8"))
                 path.chmod(0o755)
-            (craft_root / "install.json").write_text(json.dumps({"path": str(new_cli.resolve())}))
+            (td / "managed").chmod(0o700)
+            (craft_root / "install.json").write_text(json.dumps({
+                "schema_version": 2, "app": "filmcraft", "path": str(new_cli.resolve()),
+                "release": str(new_cli.parents[1].resolve()),
+                "files_sha256": {"bin/filmcraft-cli": hashlib.sha256(new_cli.read_bytes()).hexdigest()},
+            }))
             check(crafting_apps.discover("filmcraft", td / "managed") == str(new_cli.resolve()), "Crafting Apps manifest release was not preferred")
             broken_root = td / "broken-managed/crafting-apps/filmcraft"
             broken_cli = broken_root / "releases/1.0/bin/filmcraft-cli"
@@ -700,12 +725,8 @@ def main():
             broken_cli.write_text("#!/bin/sh\nexit 9\n")
             broken_cli.chmod(0o755)
             (broken_root / "install.json").write_text(json.dumps({"path": str(broken_cli.resolve())}))
-            original_which = crafting_apps.shutil.which
-            try:
-                crafting_apps.shutil.which = lambda name: str(fake_cli) if name == "filmcraft-cli" else original_which(name)
+            with mock.patch.dict(os.environ, {"PATH": f"{fake_cli.parent}{os.pathsep}{os.environ.get('PATH', '')}"}):
                 check(crafting_apps.discover("filmcraft", td / "broken-managed") == str(fake_cli.resolve()), "broken managed CLI prevented fallback to working PATH CLI")
-            finally:
-                crafting_apps.shutil.which = original_which
         else:
             skip("Crafting Apps fake CLI", "selftest fixture is POSIX-only")
         r = subprocess.run(
@@ -760,12 +781,12 @@ def main():
             shutil.copyfile(jsx_path, js_copy)
             subprocess.run(["node", "--check", str(js_copy)], check=True)
 
-        # dispatch() must delete a stale result file instead of consuming it.
+        # A preexisting result cannot authorize success or be overwritten by dispatch.
         stale = td / "ae-stale-result.json"
         stale.write_text('{"ok": true, "stale": true}')
         out = ae_rpc.dispatch(sys.executable, td / "noop.jsx", stale, timeout=0.8)
-        check(out.get("ok") is False and "Timed out" in str(out.get("error")), "dispatch consumed a stale result file")
-        check(not stale.exists(), "stale result file was not removed before dispatch")
+        check(out.get("ok") is False and out.get("code") == "RESULT_EXISTS", "dispatch consumed a stale result file")
+        check(json.loads(stale.read_text())["stale"] is True, "preexisting result file was overwritten")
 
         # iter_files must terminate on symlink cycles and list each file once.
         try:
@@ -889,13 +910,16 @@ def main():
             check(not marker_executor.bridge_marker_matches("different"), "stale Premiere bridge marker was reused")
             if sys.platform != "win32":
                 executor = execute_plan.Executor.__new__(execute_plan.Executor)
+                executor.machine_state = None
                 executor.env = {"tools": {"filmcraft_cli": str(fake_cli)}}
-                result = executor.primitive({"engine": "filmcraft", "argv": ["inspect", "sequence"]})
+                with mock.patch.dict(os.environ, {"PATH": f"{fake_cli.parent}{os.pathsep}{os.environ.get('PATH', '')}"}):
+                    result = executor.primitive({"engine": "filmcraft", "argv": ["inspect", "sequence"]})
                 check(result["ok"] and result["json"]["args"] == ["inspect", "sequence"], "FilmCraft execution-plan engine failed")
                 empty_crafting = executor.primitive({"engine": "filmcraft", "argv": []})
                 check(not empty_crafting["ok"] and "non-empty" in empty_crafting["error"], "empty FilmCraft action was executed")
                 executor.env = {"tools": {}}
-                unavailable = executor.activate_premiere_fallback()
+                with mock.patch.object(execute_plan, "find_adobe_tool", return_value=None):
+                    unavailable = executor.activate_premiere_fallback()
                 check(not unavailable["ok"] and "not installed" in unavailable["error"], "missing Premiere fallback was not reported cleanly")
 
                 executor.job = td
@@ -929,6 +953,7 @@ def main():
                 repair_executor.control_uri = "ws://127.0.0.1:8766"
                 repair_executor.secret = "secret"
                 repair_executor.bridge_marker = None
+                repair_executor.bridge_marker_matches = lambda digest: len(digest) == 64
                 repaired = []
                 repair_executor.install_premiere_bridge = lambda upia, ccx, package_hash, timeout, op="install_bridge": repaired.append(op) or {"op": op, "ok": True}
                 original_start = execute_plan.start_broker
@@ -945,7 +970,9 @@ def main():
                     execute_plan.ws_call = disconnected
                     execute_plan.time.time = lambda: clock[0]
                     execute_plan.time.sleep = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
-                    repair_result = repair_executor.activate_premiere_fallback(timeout=3)
+                    with mock.patch.object(execute_plan, "find_adobe_tool", return_value="Premiere"), \
+                            mock.patch.object(execute_plan, "find_upia", return_value="UPIA"):
+                        repair_result = repair_executor.activate_premiere_fallback(timeout=3)
                 finally:
                     execute_plan.start_broker = original_start
                     execute_plan.launch_application = original_launch
@@ -967,7 +994,7 @@ def main():
                     return {"ok": False, "error": "Premiere bridge is not connected"} if len(calls) == 1 else {"ok": True, "result": {"pong": True}}
                 try:
                     execute_plan.ws_call = fake_ws_call
-                    executor.activate_premiere_fallback = lambda timeout=60: {"ok": True}
+                    executor.activate_premiere_fallback = lambda timeout=60, **kwargs: {"ok": True}
                     recovered = executor.primitive({"engine": "premiere", "op": "ping", "args": {}})
                 finally:
                     execute_plan.ws_call = original_ws_call
@@ -982,7 +1009,7 @@ def main():
                     return {"ok": True, "result": {"pong": True}}
                 try:
                     execute_plan.ws_call = fake_windows_refusal
-                    executor.activate_premiere_fallback = lambda timeout=60: {"ok": True}
+                    executor.activate_premiere_fallback = lambda timeout=60, **kwargs: {"ok": True}
                     recovered = executor.primitive({"engine": "premiere", "op": "ping", "args": {}})
                 finally:
                     execute_plan.ws_call = original_ws_call

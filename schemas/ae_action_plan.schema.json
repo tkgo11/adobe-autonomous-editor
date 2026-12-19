@@ -5,12 +5,14 @@
   "required": ["actions"],
   "properties": {
     "undoGroup": {"type": "string"},
+    "jobRoot": {"type": "string", "minLength": 1},
+    "expectedProjectPath": {"type": "string", "minLength": 1},
     "actions": {
       "type": "array",
       "items": {
         "type": "object",
         "required": ["op"],
-        "properties": {"op": {"type": "string"}},
+        "properties": {"op": {"type": "string", "minLength": 1}},
         "additionalProperties": true
       }
     }

@@ -12,9 +12,12 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
+import tempfile
 import time
+import uuid
 from pathlib import Path
 
 
@@ -70,32 +73,86 @@ def _runtime_imports(platform_name: str | None = None) -> tuple[str, ...]:
     return tuple(imports)
 
 
+def _regular_entry(path: Path, kind) -> bool:
+    metadata = path.lstat()
+    return kind(metadata.st_mode) and not (
+        getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+def _read_previous_bootstrap(state_path: Path) -> dict:
+    try:
+        if _regular_entry(state_path, stat.S_ISREG):
+            prior = json.loads(state_path.read_text(encoding="utf-8"))
+            if isinstance(prior, dict):
+                return prior
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _can_probe_cached_venv(python: Path, prior: dict) -> bool:
+    if (
+        prior.get("isolated") is not True
+        or prior.get("python") != str(python)
+        or prior.get("base_python") != sys.executable
+    ):
+        return False
+    try:
+        if not (
+            _regular_entry(python.parent, stat.S_ISDIR)
+            and _regular_entry(python.parents[1] / "pyvenv.cfg", stat.S_ISREG)
+        ):
+            return False
+        if os.name != "nt":
+            base = Path(sys._base_executable).resolve(strict=True)
+            if not python.samefile(base) and (
+                not _regular_entry(python, stat.S_ISREG) or _digest(python) != _digest(base)
+            ):
+                return False
+        elif not _regular_entry(python, stat.S_ISREG):
+            return False
+    except OSError:
+        return False
+    return _venv_ready(python)
+
+
+def _publish_state(path: Path, state: dict) -> None:
+    staged = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+            staged = Path(handle.name)
+            json.dump(state, handle, indent=2)
+        staged.replace(path)
+    finally:
+        if staged:
+            staged.unlink(missing_ok=True)
+
+
 def prepare_runtime(job: Path, skill: Path) -> tuple[Path, dict]:
     requirements = skill / "runtime/requirements.txt"
     if not requirements.is_file():
         raise RuntimeError(f"Missing runtime requirements: {requirements}")
 
-    runtime_dir = job / "runtime"
-    runtime_dir.mkdir(parents=True, exist_ok=True)
+    runtime_dir = job.resolve() / "runtime"
+    runtime_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not _regular_entry(runtime_dir, stat.S_ISDIR):
+        raise ValueError("Runtime directory must be a real directory inside the job")
     venv = runtime_dir / "venv"
     python = _venv_python(venv)
-    rebuilt = False
-    if not _venv_ready(python):
-        command = [sys.executable, "-m", "venv"]
-        if venv.exists():
-            command.append("--clear")
-        _run([*command, str(venv)])
-        rebuilt = True
-    if not _venv_ready(python):
-        raise RuntimeError(f"Virtual environment did not provide a pip-enabled Python: {python}")
-
     state_path = runtime_dir / "bootstrap-state.json"
     wanted = _digest(requirements)
-    prior = {}
-    try:
-        prior = json.loads(state_path.read_text(encoding="utf-8"))
-    except Exception:
-        pass
+    prior = _read_previous_bootstrap(state_path)
+    exists = os.path.lexists(venv)
+    if exists and not _regular_entry(venv, stat.S_ISDIR):
+        raise ValueError("Job virtual environment must be a real directory")
+    rebuilt = not exists or not _can_probe_cached_venv(python, prior)
+    if rebuilt:
+        if exists:
+            venv.rename(runtime_dir / f"venv-quarantined-{uuid.uuid4().hex}")
+        _run([sys.executable, "-m", "venv", str(venv)])
+        if not _venv_ready(python):
+            raise RuntimeError(f"Virtual environment did not provide a pip-enabled Python: {python}")
     install_needed = rebuilt or prior.get("requirements_sha256") != wanted
     if not install_needed:
         imports = ",".join(_runtime_imports())
@@ -120,7 +177,7 @@ def prepare_runtime(job: Path, skill: Path) -> tuple[Path, dict]:
         "installed_at": time.time(),
         "isolated": True,
     }
-    state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    _publish_state(state_path, state)
     return python, state
 
 

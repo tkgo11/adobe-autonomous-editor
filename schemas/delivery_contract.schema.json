@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Technical delivery acceptance contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "deliverables", "nativeProjectRequired", "creativeReviewRequired"],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "executionReport": { "$ref": "#/$defs/path" },
+    "nativeProjectRequired": { "type": "boolean" },
+    "creativeReviewRequired": { "type": "boolean" },
+    "deliverables": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["media", "qcSpec"],
+        "properties": {
+          "media": { "$ref": "#/$defs/path" },
+          "qcSpec": { "$ref": "#/$defs/path" },
+          "captions": { "$ref": "#/$defs/path" }
+        }
+      }
+    }
+  },
+  "$defs": { "path": { "type": "string", "minLength": 1 } }
+}
