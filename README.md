@@ -342,6 +342,20 @@ For normal licensed/installed environments, its design goal is to keep **editori
 
 ## Verification and coverage
 
+For a 4K 60 fps Rec.2100 PQ deliverable, pass a QC spec such as the following to `scripts/qc.py --spec` (or reference it as `qcSpec` in the delivery contract). This checks the encoded stream's metadata and pixel format; it does not change export settings, convert SDR to HDR, or verify display appearance. Select the appropriate HDR export preset in the native app before verifying.
+
+```json
+{
+  "width": 3840,
+  "height": 2160,
+  "fps": 60,
+  "pixelFormat": "yuv420p10le",
+  "colorPrimaries": "bt2020",
+  "colorTransfer": "smpte2084",
+  "colorSpace": "bt2020nc"
+}
+```
+
 The [capability registry](docs/audit/capability-matrix.md) tracks source operations and open host gaps. [Independent review and test evidence](docs/audit/final-review.md) records the verification boundary. Use the [disposable Adobe host tests](docs/testing/host-integration.md) to collect native evidence on a licensed host. The local [MCP setup](docs/testing/mcp.md) exposes job status and scoped, read-only Premiere inspection over stdio or authenticated loopback HTTP.
 
 Run plans with `runtime/execute_plan.py`. A mutating action uses typed read-only postconditions or built-in engine evidence. Explicit local authorization with `--allow-shell` permits reviewing and running shell actions under `crafting-first`. The executor persists intermediate intents and outcomes in the job's SQLite journal. A resumed action checks durable artifact content again. Use `durable: false` on an intermediate artifact check only if a subsequent step is expected to change that artifact. A plan's `PLAN_VERIFIED` status records its execution contract. Final video delivery also requires the separately specified job acceptance criteria.

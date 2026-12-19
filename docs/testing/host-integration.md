@@ -14,3 +14,5 @@ Cloud 실행은 Linux x86_64였다. Premiere Pro, After Effects, Media Encoder �
 ## 기능 카탈로그 수집
 
 `python runtime/discover_hosts.py`는 설치 파일과 읽을 수 있는 버전을 기록한다. 실제 호스트 기능을 조사하려면 실행 중인 Premiere 브리지에 `--premiere-secret-file JOB/runtime/bridge-secret.txt`를 전달하거나, 라이선스가 있는 After Effects 호스트에 `--probe-after-effects --offset 0 --limit 100`을 명시한다. After Effects 렌더 큐와 템플릿의 조사는 활성 상태의 저장된 프로젝트 파일을 `--ae-project-path`로 명시해야 한다. 컴퓨터의 실제 응답이 있어야 카탈로그가 채워지며, 해당 카탈로그의 개별 명령 편집 검증은 호스트 시나리오에서 수행한다.
+
+Premiere가 `Transcript.querySupportedLanguages`를 제공하면 발견 결과에 `transcriptionLanguages`가 추가된다. `packAvailability`는 각 언어 코드의 언어 팩 가용 여부이며, 조회 API가 없으면 `null`이다. 구버전에서 언어 목록 API가 감지되지 않으면 이 항목은 호출하지 않는다. 카탈로그 수집은 전사를 실행하거나 팩을 설치하지 않는다.

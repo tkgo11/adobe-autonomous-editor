@@ -54,6 +54,28 @@ class MediaEvidenceTests(unittest.TestCase):
         del video["sample_aspect_ratio"]
         self.assertEqual(measure()["state"], "NOT_MEASURED")
 
+    def test_qc_checks_pq_color_tags_and_fails_closed_for_missing_values(self):
+        path = self.root / "hdr.json"
+        path.write_text(json.dumps({
+            "pixelFormat": "yuv420p10le", "colorPrimaries": "bt2020",
+            "colorTransfer": "smpte2084", "colorSpace": "bt2020nc",
+        }), encoding="utf-8")
+        spec = qc.load_spec(path)
+        video = {"codec_type": "video", "index": 0, "pix_fmt": "yuv420p10le",
+                 "color_primaries": "bt2020", "color_transfer": "smpte2084", "color_space": "bt2020nc"}
+        def states():
+            return {row["name"]: row["state"] for row in qc.spec_checks({"data": {"streams": [video]}}, spec)}
+        self.assertEqual(states(), {
+            "video_stream_present": "PASS", "pixel_format": "PASS", "color_primaries": "PASS",
+            "color_transfer": "PASS", "color_space": "PASS",
+        })
+        video["color_transfer"] = "arib-std-b67"
+        self.assertEqual(states()["color_transfer"], "FAIL")
+        video["color_transfer"] = "unknown"
+        self.assertEqual(states()["color_transfer"], "NOT_MEASURED")
+        del video["color_primaries"]
+        self.assertEqual(states()["color_primaries"], "NOT_MEASURED")
+
     def create_wave(self):
         target = self.root / "silent.wav"
         with wave.open(str(target), "wb") as sound:

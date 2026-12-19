@@ -659,9 +659,22 @@ const handlers = {
     return { ok: true };
   },
 
-  async transcriptionLanguages() {
-    if (!ppro.Transcript) throw new Error("Transcript API unavailable");
-    return { supported: ppro.Transcript.querySupportedLanguages ? ppro.Transcript.querySupportedLanguages() : null };
+  async transcriptionLanguages(args) {
+    const transcript = ppro.Transcript;
+    if (typeof transcript?.querySupportedLanguages !== "function") {
+      throw new Error("Transcript.querySupportedLanguages unavailable");
+    }
+    const supported = transcript.querySupportedLanguages();
+    if (!Array.isArray(supported)) throw new Error("Invalid transcription language catalog");
+    if (args?.includePackAvailability !== true) return { supported };
+    const packAvailability = typeof transcript.isLanguagePackAvailable === "function"
+      ? Object.fromEntries(supported.map(({ languageCode }) => {
+          const installed = transcript.isLanguagePackAvailable(languageCode);
+          if (typeof installed !== "boolean") throw new Error("Invalid language pack availability");
+          return [languageCode, installed];
+        }))
+      : null;
+    return { supported, packAvailability };
   },
 
   async createBin(args) {

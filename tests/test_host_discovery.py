@@ -25,6 +25,23 @@ class HostDiscoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(report["catalogs"]), {"hostInfo"})
         self.assertEqual(probe.await_count, 1)
 
+    async def test_premiere_catalog_probes_languages_only_when_api_present(self):
+        async def response(uri, secret, operation, args, *options, **kwargs):
+            if operation == "capabilities":
+                return {"ok": True, "result": {"operationAvailability": {"transcriptionLanguages": "api_present"}}}
+            if operation == "transcriptionLanguages":
+                self.assertEqual(args, {"includePackAvailability": True})
+                return {"ok": False, "error": "No language catalog returned"}
+            return {"ok": True, "result": {}}
+        with patch.object(discover_hosts, "call", AsyncMock(side_effect=response)):
+            report = await discover_hosts.premiere_catalogs("ws://127.0.0.1:8766", "fixture")
+        self.assertEqual(report["state"], "PARTIAL")
+        self.assertFalse(report["catalogs"]["transcriptionLanguages"]["ok"])
+        with patch.object(discover_hosts, "call", AsyncMock(return_value={"ok": True, "result": {}})) as legacy:
+            report = await discover_hosts.premiere_catalogs("ws://127.0.0.1:8766", "fixture")
+        self.assertEqual(report["state"], "DISCOVERED")
+        self.assertNotIn("transcriptionLanguages", {entry.args[2] for entry in legacy.await_args_list})
+
     def test_missing_ae_installation_does_not_dispatch_jsx(self):
         with patch.object(discover_hosts, "dispatch") as dispatch:
             report = discover_hosts.ae_catalogs(None, 0, 100)

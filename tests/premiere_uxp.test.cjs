@@ -719,3 +719,29 @@ test("encoder launch and batch start are confirmed and scoped to an inspected ta
   assert.equal(launchedOnly.ok, false);
   assert.match(launchedOnly.error, /EncoderManager/);
 });
+
+test("transcription language enumeration fails explicitly when the host lacks the API", async () => {
+  const invoke = loadBridge({ Transcript: {} });
+  const result = await invoke("transcriptionLanguages");
+  assert.equal(result.ok, false);
+  assert.match(result.error, /querySupportedLanguages/);
+});
+
+test("transcription language packs distinguish installed, missing and unavailable status", async () => {
+  const languages = [{ displayString: "Korean", languageCode: "ko-KR", locale: "ko" },
+    { displayString: "English", languageCode: "en-US", locale: "en" }];
+  const invoke = loadBridge({ Transcript: {
+    querySupportedLanguages: () => languages,
+    isLanguagePackAvailable: code => code === "ko-KR",
+  } });
+  const reply = await invoke("transcriptionLanguages", { includePackAvailability: true });
+  assert.equal(reply.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(reply.result)), {
+    supported: languages, packAvailability: { "ko-KR": true, "en-US": false },
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify((await invoke("transcriptionLanguages")).result)), { supported: languages });
+  const unobservable = await loadBridge({ Transcript: { querySupportedLanguages: () => languages } })(
+    "transcriptionLanguages", { includePackAvailability: true });
+  assert.equal(unobservable.ok, true);
+  assert.equal(unobservable.result.packAvailability, null);
+});

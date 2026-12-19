@@ -65,7 +65,13 @@ def require(name):
     return path
 
 
-VIDEO_FIELDS = {"width", "height", "aspectRatio", "fps", "videoCodec", "pixelFormat", "forbidBlackFrames", "forbidFreezeEvents"}
+VIDEO_COLOR_FIELDS = {
+    "colorPrimaries": "color_primaries",
+    "colorTransfer": "color_transfer",
+    "colorSpace": "color_space",
+}
+
+VIDEO_FIELDS = {"width", "height", "aspectRatio", "fps", "videoCodec", "pixelFormat", "forbidBlackFrames", "forbidFreezeEvents"} | VIDEO_COLOR_FIELDS.keys()
 AUDIO_FIELDS = {"audioCodec", "sampleRate", "audioChannels", "targetLufs", "maxTruePeakDbfs", "forbidSilenceEvents"}
 CAPTION_LIMITS = [
     ("maxCaptionCharactersPerSecond", "caption_reading_speed", "characters_per_second"),
@@ -79,7 +85,7 @@ BOOLEAN_FIELDS = {"audioRequired", "videoRequired", "forbidSilenceEvents", "forb
 INTEGER_FIELDS = {"width", "height", "sampleRate", "audioChannels", "maxCaptionLines", "maxCaptionCharactersPerLine"}
 DURATION_FIELDS = {"duration", "minDuration", "maxDuration"}
 TOLERANCE_FIELDS = {"fpsTolerance": "fps", "durationTolerance": "duration", "lufsTolerance": "targetLufs"}
-STRING_FIELDS = {"videoCodec", "audioCodec", "pixelFormat"}
+STRING_FIELDS = {"videoCodec", "audioCodec", "pixelFormat"} | VIDEO_COLOR_FIELDS.keys()
 LEVEL_FIELDS = {"targetLufs", "maxTruePeakDbfs"}
 SPEC_FIELDS = BOOLEAN_FIELDS | INTEGER_FIELDS | DURATION_FIELDS | TOLERANCE_FIELDS.keys() | STRING_FIELDS | LEVEL_FIELDS | {
     "aspectRatio", "fps", "maxCaptionCharactersPerSecond",
@@ -210,6 +216,12 @@ def spec_checks(probe, spec):
             except TypeError:
                 ok = False
             add_check(checks, check_name, actual, target, ok=ok)
+
+    for name, key in VIDEO_COLOR_FIELDS.items():
+        if name in spec:
+            tag = (video or {}).get(key)
+            actual = tag if isinstance(tag, str) and tag not in ("", "unknown", "unspecified", "reserved") else None
+            add_check(checks, key, actual, spec[name], ok=actual == spec[name] if actual is not None else None)
 
     if "aspectRatio" in spec:
         actual = display_ratio(video)
