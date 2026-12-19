@@ -34,7 +34,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.15"
       - name: Install runtime dependencies
         run: python -m pip install -r runtime/requirements.txt
       - name: Run selected host harness
