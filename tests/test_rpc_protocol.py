@@ -21,13 +21,13 @@ class CorrelationTests(unittest.IsolatedAsyncioTestCase):
         self.control_uri = await self.listen(self.broker.control_handler)
 
     async def listen(self, handler):
-        server = await serve(handler, "127.0.0.1", 0)
+        server = await serve(handler, "127.0.0.1", 0, close_timeout=1)
         self.addAsyncCleanup(server.wait_closed)
         self.addCleanup(server.close)
         return f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
 
     async def bridge(self, versions=None):
-        ws = await connect(self.bridge_uri)
+        ws = await connect(self.bridge_uri, close_timeout=1, proxy=None)
         self.addAsyncCleanup(ws.close)
         hello = {"type": "hello", "secret": "test-secret"}
         if versions is not None:
@@ -123,11 +123,14 @@ class CorrelationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_incompatible_bridge_cannot_replace_current_connection(self):
         current = await self.bridge([2])
-        incompatible = await connect(self.bridge_uri)
+        incompatible = await connect(self.bridge_uri, close_timeout=1, proxy=None)
         self.addAsyncCleanup(incompatible.close)
         await incompatible.send(json.dumps({"type": "hello", "secret": "test-secret", "protocols": [999]}))
-        await asyncio.wait_for(incompatible.wait_closed(), 2)
-        self.assertEqual(incompatible.close_code, 4003)
+        # The close frame can arrive before the Windows client observes TCP EOF.
+        async with asyncio.timeout(5):
+            while incompatible.protocol.close_rcvd is None:
+                await asyncio.sleep(0.01)
+        self.assertEqual(incompatible.protocol.close_rcvd.code, 4003)
         task = self.controller("ping")
         request = await self.request(current)
         await self.respond(current, request, "still connected")
