@@ -39,11 +39,18 @@ def inventory_installed():
 
 async def premiere_catalogs(control_uri, secret):
     catalogs = {}
-    for operation in PREMIERE_CATALOGS:
-        response = await call(control_uri, secret, operation, {}, 8, open_timeout=2, close_timeout=1)
+    async def probe(operation, args):
+        response = await call(control_uri, secret, operation, args, 8, open_timeout=2, close_timeout=1)
         catalogs[operation] = {key: response[key] for key in ("ok", "result", "error", "outcome") if key in response}
-        if operation == "hostInfo" and not response["ok"]:
+
+    for operation in PREMIERE_CATALOGS:
+        await probe(operation, {})
+        if operation == "hostInfo" and not catalogs[operation]["ok"]:
             return {"state": "BLOCKED", "catalogs": catalogs}
+    capabilities = catalogs["capabilities"].get("result")
+    availability = capabilities.get("operationAvailability") if isinstance(capabilities, dict) else None
+    if catalogs["capabilities"]["ok"] and isinstance(availability, dict) and availability.get("transcriptionLanguages") == "api_present":
+        await probe("transcriptionLanguages", {"includePackAvailability": True})
     return {
         "state": "DISCOVERED" if all(catalog["ok"] for catalog in catalogs.values()) else "PARTIAL",
         "catalogs": catalogs,
