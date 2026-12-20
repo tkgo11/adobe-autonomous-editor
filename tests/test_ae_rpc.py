@@ -69,6 +69,37 @@ app.newProject = function() { state.created = true; return app.project; };
         self.assertFalse(output["ok"])
         self.assertEqual(state, {})
 
+    def test_property_tree_pages_typed_values_and_unsupported_controls(self):
+        output, _ = self.run_plan([{"op": "inspectPropertyTree", "comp": 1, "layerId": 5,
+                                    "offset": 1, "limit": 2}], """
+const children = [
+  {name:'Skip', matchName:'skip'},
+  {name:'Amount', matchName:'amount', propertyValueType:PropertyValueType.OneD,
+   value:25, numKeys:0, canVaryOverTime:true, hasMin:true, minValue:0, hasMax:true, maxValue:100},
+  {name:'Custom', matchName:'custom', propertyValueType:PropertyValueType.CUSTOM_VALUE}
+];
+const layer = {id:5, numProperties:3, property(i){return children[i-1];}};
+withItems([new CompItem('Comp', 1, [layer])]);
+""")
+        self.assertTrue(output["ok"], output)
+        tree = output["actions"][0]["properties"]
+        self.assertEqual(tree["total"], 3)
+        self.assertEqual(tree["items"][0]["path"], [2])
+        self.assertEqual(tree["items"][0]["snapshot"]["value"], 25)
+        self.assertEqual(tree["items"][0]["maxValue"], 100)
+        self.assertIn("valueUnavailable", tree["items"][1])
+
+    def test_video_switch_uses_native_enabled_property(self):
+        output, state = self.run_plan([{"op":"setLayerSwitches", "comp":1, "layerId":5,
+                                        "videoEnabled":False}], """
+const layer = {id:5, enabled:true};
+Object.defineProperty(layer, 'videoEnabled', {set(){throw new Error('Unsupported native setter');}});
+withItems([new CompItem('Comp',1,[layer])]);
+Object.defineProperty(layer,'enabled',{get(){return true;},set(v){state.videoEnabled=v;}});
+""", fixture_scope=True)
+        self.assertTrue(output["ok"], output)
+        self.assertFalse(state["videoEnabled"])
+
     def test_missing_dirty_state_fails_closed(self):
         output, state = self.run_plan([{"op": "newProject"}], """
 app.project = {numItems: 0, file: null, close() { state.closed = true; }};

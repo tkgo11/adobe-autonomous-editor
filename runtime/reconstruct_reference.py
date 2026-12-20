@@ -232,6 +232,57 @@ def audio_samples(ffmpeg, path, stream):
     return samples
 
 
+def audio_alignment_windows(reference, candidate):
+    """Measure local alignment hypotheses without altering the timeline metric."""
+    common = min(len(reference), len(candidate))
+    window_count = (common + AUDIO_RATE - 1) // AUDIO_RATE
+    selected = sorted({index * max(0, window_count - 1) // min(31, max(1, window_count - 1))
+                       for index in range(min(32, window_count))})
+    reports = []
+    for window in selected:
+        start = window * AUDIO_RATE
+        end = min(start + AUDIO_RATE, common)
+        stride = max(1, (end - start) // 512)
+        scores = []
+        for lag in range(-400, 401):
+            lo, hi = max(start, -lag), min(end, len(candidate) - lag)
+            if hi - lo < (end - start) * 0.9:
+                continue
+            error = sum((reference[i] - candidate[i + lag]) ** 2 for i in range(lo, hi, stride))
+            scores.append((error / len(range(lo, hi, stride)), lag))
+        scores.sort()
+        # Recheck finalists at every sample to avoid accepting stride aliases.
+        finalists = []
+        for _, offset in scores[:16]:
+            lo, hi = max(start, -offset), min(end, len(candidate) - offset)
+            error = sum((reference[i] - candidate[i + offset]) ** 2 for i in range(lo, hi))
+            finalists.append((error / (hi - lo), offset))
+        scores = sorted(finalists)
+        best_error, lag = scores[0]
+        lo, hi = max(start, -lag), min(end, len(candidate) - lag)
+        reference_power = sum(reference[i] ** 2 for i in range(lo, hi))
+        candidate_power = sum(candidate[i + lag] ** 2 for i in range(lo, hi))
+        dot = sum(reference[i] * candidate[i + lag] for i in range(lo, hi))
+        error = sum((reference[i] - candidate[i + lag]) ** 2 for i in range(lo, hi))
+        alternatives = [offset for score, offset in scores
+                        if abs(offset - lag) > 2 and score <= best_error * 1.1 + 1]
+        reports.append({
+            "referenceStartSample": start, "referenceEndSample": end,
+            "candidateLagSamples": lag, "candidateLagSeconds": lag / AUDIO_RATE,
+            "alignedOverlapSamples": hi - lo,
+            "alignedRmseFullScale": math.sqrt(error / (hi - lo)) / 32768,
+            "candidateGainToReference": dot / candidate_power if candidate_power else None,
+            "correlation": dot / math.sqrt(reference_power * candidate_power)
+            if reference_power and candidate_power else None,
+            "state": "AMBIGUOUS" if alternatives or not reference_power or not candidate_power else "LOCAL_BEST",
+            "alternativeLagSamples": alternatives[:8],
+        })
+    return {"sampleRate": AUDIO_RATE, "searchRadiusSamples": 400,
+            "searchStridePerWindow": "at most approximately 512 samples per lag",
+            "lagConvention": "reference[i] compared with candidate[i + candidateLagSamples]",
+            "windows": reports, "correctionApplied": False}
+
+
 def compare(ffmpeg, ffprobe, reference, candidate):
     reference, expected = local_media(ffprobe, reference)
     candidate, actual = local_media(ffprobe, candidate)
@@ -257,6 +308,7 @@ def compare(ffmpeg, ffprobe, reference, candidate):
         squared_error = sum((a - b) ** 2 for a, b in zip(before, after))
         audio.update({"referenceSamples": len(before), "candidateSamples": len(after), "sampleRate": AUDIO_RATE,
                       "overlapRmseFullScale": math.sqrt(squared_error / common) / 32768})
+        audio["alignmentHypotheses"] = audio_alignment_windows(before, after)
     if sha256_file(reference) != expected_observed["sha256"] or sha256_file(candidate) != actual_observed["sha256"]:
         raise ValueError("Comparison input changed during measurement")
     return {"version": 1, "observed": {"reference": expected_observed, "candidate": actual_observed},

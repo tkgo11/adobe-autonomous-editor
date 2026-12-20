@@ -7,7 +7,23 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runtime"))
-from reconstruct_reference import analyze, compare, cut_spec
+from reconstruct_reference import analyze, audio_alignment_windows, compare, cut_spec
+
+
+class AudioAlignmentTests(unittest.TestCase):
+    def test_delayed_nonperiodic_audio_and_silence(self):
+        import random
+        generator = random.Random(42)
+        original = [generator.randrange(-10000, 10000) for _ in range(8000)]
+        delayed = [0] * 37 + original
+        result = audio_alignment_windows(original, delayed)["windows"][0]
+        self.assertEqual(result["candidateLagSamples"], 37)
+        self.assertEqual(result["alignedRmseFullScale"], 0)
+        self.assertEqual(result["candidateGainToReference"], 1)
+        self.assertEqual(result["state"], "LOCAL_BEST")
+        silence = audio_alignment_windows([0] * 8000, [0] * 8000)["windows"][0]
+        self.assertEqual(silence["state"], "AMBIGUOUS")
+        self.assertIsNone(silence["correlation"])
 
 
 FFMPEG, FFPROBE = shutil.which("ffmpeg"), shutil.which("ffprobe")

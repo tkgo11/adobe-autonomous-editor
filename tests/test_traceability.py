@@ -60,7 +60,10 @@ class TraceabilityIntegrityTests(unittest.TestCase):
         self.assertEqual(registry["counts"]["premiere_handler_declarations"],
                          sum(1 for row in capabilities if row["id"].startswith("premiere.uxp.")))
         self.assertEqual(registry["counts"]["ae_case_declarations"],
-                         sum(1 for row in capabilities if row["id"].startswith("after-effects.extendscript.")))
+                          sum(1 for row in capabilities if row["id"].startswith("after-effects.extendscript.")))
+        self.assertEqual(registry["counts"]["live_observed_native_declarations"],
+                         sum(bool(row.get("host_observations")) for row in capabilities
+                             if row["id"].startswith(("premiere.uxp.", "after-effects.extendscript."))))
         self.assertEqual(registry["counts"]["known_gap_groups"],
                          sum(1 for row in capabilities if row["implementation_status"] == "NOT_IMPLEMENTED"))
         self.assertEqual(registry["counts"]["offline_runtime_contracts"],

@@ -84,6 +84,10 @@ def host_entries(application, surface, path, parse, field_contracts, read_operat
             caps[-1]["host_observations"] = [{"platform": "Windows", "host_build": "27.0.1x10",
                                               "scenario": "read_only_catalog", "result": "PASS",
                                               "evidence": "docs/audit/windows-production-verification.md"}]
+        if surface == "after-effects.extendscript" and operation == "inspectPropertyTree":
+            caps[-1]["host_observations"] = [{"platform": "Windows", "host_build": "27.0.1x10",
+                                              "scenario": "gaussian_blur_property_tree_and_reopen", "result": "PASS",
+                                              "evidence": "tests/host_ae.py"}]
     return len(before), caps
 
 
@@ -177,6 +181,31 @@ def runtime_entries():
         "evidence": ["docs/testing/reference-reconstruction.md"],
         "remaining_limitations": ["Native end-to-end verification pending; direct same-speed hard cuts only"],
     })
+    for operation, description in (("inspect", "Standalone queue state and explicit Dynamic Link GUID discovery"),
+                                   ("encode", "Standalone preset encode with work-area and decoded artifact checks"),
+                                   ("dynamic_link", "Explicit AEP composition GUID encode and decoded artifact checks"),
+                                   ("cancel", "Cancellation marker and confirmed native batch stop")):
+        entries.append({
+            "id": "media-encoder.extendscript." + operation, "version": 1,
+            "application": "Adobe Media Encoder", "category": "rendering", "name": description,
+            "supported_application_versions": {"tested": ["Windows AME 27.0.1 build 6"]},
+            "operating_systems": ["Windows", "macOS"], "dependencies": ["Adobe Media Encoder", "FFmpeg"],
+            "permissions": ["local_authorized_adobe_host", "dedicated_queue_session"],
+            "native_api_references": ["https://ame-scripting.docsforadobe.dev/reference/index.html"],
+            "implementation_references": ["runtime/ame_rpc.py"],
+            "alternative_execution_methods": ["desktop_accessibility"],
+            "input_schema": {"contract_reference": "docs/testing/media-encoder-host.md"},
+            "output_schema": {"type": "object"}, "preconditions": ["dedicated fresh AME process"],
+            "expected_state_changes": [description], "verification_strategy": "Native callbacks and decoded artifact checks",
+            "recovery_strategy": "Inspect receipt and partial output before a fresh-session retry to a new path",
+            "test_references": ["tests/test_ame_rpc.py"],
+            "implementation_status": "IMPLEMENTED_BUT_HOST_PENDING", "verification_status": "NOT_RUN",
+            "host_observations": [{"platform": "Windows", "host_build": "27.0.1 build 6",
+                                   "scenario": "dedicated_ame_native_execution", "result": "PASS_SCOPED",
+                                   "evidence": "docs/audit/windows-production-verification.md"}],
+            "evidence": ["docs/audit/windows-production-verification.md"],
+            "remaining_limitations": ["Scenario-scoped evidence. Existing-session command dispatch, arbitrary source-range fidelity, persisted queues and macOS are pending"],
+        })
     return entries
 
 
@@ -190,7 +219,7 @@ def main():
     )
     ae_before, ae = host_entries(
         "After Effects", "after-effects.extendscript", AFTER_EFFECTS, ae_ops, AFTER_EFFECTS_FIELDS,
-        {"projectInfo", "inspectProject", "inspectComp", "inspectLayer", "inspectProperty", "listEffects", "listFonts",
+        {"projectInfo", "inspectProject", "inspectComp", "inspectLayer", "inspectProperty", "inspectPropertyTree", "listEffects", "listFonts",
          "inspectRenderQueue"},
         "https://ae-scripting.docsforadobe.dev/", "schemas/ae_action_plan.schema.json",
     )
@@ -201,7 +230,9 @@ def main():
         "baseline": BASELINE,
         "counts": {"baseline_premiere_handler_declarations": premiere_before, "baseline_ae_case_declarations": ae_before,
                    "premiere_handler_declarations": len(premiere), "ae_case_declarations": len(ae), "known_gap_groups": len(gaps),
-                   "live_observed_native_declarations": sum(bool(row.get("host_observations")) for row in premiere + ae),
+                    "live_observed_native_declarations": sum(bool(row.get("host_observations")) for row in premiere + ae),
+                    "live_observed_ame_contracts": sum(bool(row.get("host_observations")) for row in runtime
+                                                       if row["id"].startswith("media-encoder.extendscript.")),
                    "offline_runtime_contracts": sum(row["verification_status"] == "PASS_OFFLINE" for row in runtime)},
         "scope": "Tracked native declarations and known gap groups; user feature universe is still unbounded by host evidence",
         "advertised_external_catalog": "docs/audit/crafting-advertised-capabilities.json",

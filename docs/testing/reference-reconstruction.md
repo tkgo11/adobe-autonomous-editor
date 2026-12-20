@@ -14,6 +14,8 @@ python runtime/reconstruct_reference.py compare reference.mp4 candidate.mp4 --ou
 
 The matching algorithm supports direct same-speed footage, abrupt cuts, and uniform source formats. It does not recover camera settings, optical transforms, typography, lighting, transitions, VFX graphs, or mixing decisions from pixels. The comparison normalizes time and size for the visual signatures, and evaluates the first audio stream as 8 kHz mono. HDR, color-space precision, other audio tracks, stereo/spatial positioning, synchronization offsets, and semantic similarities require separate inspection. Mark differences that cannot be resolved with the available footage or tools in the production review. Full arbitrary reconstruction is still open.
 
+Audio comparison additionally reports bounded, one-second local alignment hypotheses for up to 32 windows. The search covers ±400 samples at 8 kHz, rescores candidate lags at full sample density, and reports aligned overlap, gain, correlation, and ambiguous alternative lags. Positive lag compares reference sample `i` with candidate sample `i + lag`. The original fixed-alignment RMSE remains in the report. Silence and periodic tones can produce ambiguous lags. The diagnostics apply no timeline or gain correction. Native cut assembly explicitly enables available source audio and checks the switch after reopening the AEP.
+
 The executable regression uses two generated shots and different tones, checks the cut and source ranges, removes one source to check the reshoot record, and measures a mismatched audiovisual candidate:
 
 ```text

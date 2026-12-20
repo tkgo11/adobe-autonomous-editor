@@ -38,11 +38,15 @@ def readback() -> list[dict]:
         {"op": "inspectProperty", "comp": comp, "name": "Graphics", "path": [
             "ADBE Root Vectors Group", "Host Rect", "ADBE Vector Rect Size",
         ]},
+        {"op": "inspectPropertyTree", "comp": comp, "name": "Title", "path": ["ADBE Effect Parade"],
+         "offset": 0, "limit": 10},
+        {"op": "inspectPropertyTree", "comp": comp, "name": "Title",
+         "path": ["ADBE Effect Parade", "ADBE Gaussian Blur 2"], "offset": 0, "limit": 10},
     ]
 
 
 def verify_readback(rows: list[dict]) -> None:
-    host, comp, text, opacity, mask, rect = rows
+    host, comp, text, opacity, mask, rect, effects, parameters = rows
     require(bool(host["hostVersion"]), "Host version missing from live response")
     snapshot = comp["composition"]
     require(snapshot["width"] == 128 and snapshot["height"] == 72, "Composition resolution differs")
@@ -60,6 +64,16 @@ def verify_readback(rows: list[dict]) -> None:
     require(opacity["property"]["expression"] == {"source": "value", "enabled": True, "error": ""}, "Expression differs")
     require(mask["property"]["value"]["vertices"] == [[0, 0], [128, 0], [128, 72], [0, 72]], "Mask vertices differ")
     require(rect["property"]["value"] == [84, 32], "Shape size differs")
+    effect_rows = effects["properties"]["items"]
+    require(any(row["matchName"] == "ADBE Gaussian Blur 2" for row in effect_rows),
+            "Property tree did not expose the installed Gaussian Blur")
+    blur = next(row for row in effect_rows if row["matchName"] == "ADBE Gaussian Blur 2")
+    require(blur["numProperties"] > 0, "Gaussian Blur parameter group was not inspectable")
+    amount = next(row for row in parameters["properties"]["items"]
+                  if row["matchName"] == "ADBE Gaussian Blur 2-0001")
+    require(amount["snapshot"]["keys"] == [
+        {"index": 1, "time": 0, "value": 2}, {"index": 2, "time": 0.5, "value": 8},
+    ], "Discovered effect parameter keyframes differ")
 
 
 def host_test(args, work: Path) -> dict:
@@ -93,6 +107,12 @@ def host_test(args, work: Path) -> dict:
         {"op": "setLayerSwitches", "comp": comp, "name": "Synthetic", "audioEnabled": False},
         {"op": "addTextLayer", "comp": comp, "name": "Title", "text": "테스트 Title"},
         {"op": "addEffect", "comp": comp, "name": "Title", "matchName": "ADBE Gaussian Blur 2"},
+        {"op": "addKeyframe", "comp": comp, "name": "Title",
+         "path": ["ADBE Effect Parade", "ADBE Gaussian Blur 2", "ADBE Gaussian Blur 2-0001"],
+         "time": 0, "value": 2},
+        {"op": "addKeyframe", "comp": comp, "name": "Title",
+         "path": ["ADBE Effect Parade", "ADBE Gaussian Blur 2", "ADBE Gaussian Blur 2-0001"],
+         "time": 0.5, "value": 8},
         {"op": "addMask", "comp": comp, "name": "Title", "maskName": "Host Mask", "shape": shape},
         {"op": "addKeyframe", "comp": comp, "name": "Title", "path": opacity, "time": 0, "value": 25},
         {"op": "addKeyframe", "comp": comp, "name": "Title", "path": opacity, "time": 0.5, "value": 75},

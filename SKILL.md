@@ -85,6 +85,7 @@ This skill ships a real local control plane under `runtime/`; do not treat the s
 - `runtime/rpc_client.py` — direct Premiere RPC client.
 - `templates/premiere-uxp/` — installable UXP bridge with explicit handlers for project, sequence, timeline, effects, transitions, MOGRT, AE-comp import and export operations.
 - `runtime/ae_rpc.py` — explicit AE action-plan compiler/dispatcher using generated JSX and the platform After Effects executable's `-r` mode.
+- `runtime/ame_rpc.py` — standalone AME file encoding, explicit Dynamic Link composition GUID inspection/rendering, work-area control, cancellation-marker handling, and decoded artifact receipts. See [AME execution](docs/testing/media-encoder-host.md).
 - `runtime/desktop_driver.py` — Windows UI Automation or macOS Accessibility + keyboard/mouse + screenshot fallback.
 - `runtime/analyze_media.py` — deterministic scene/silence/metadata analysis for edit planning.
 - `runtime/transcribe.py` — optional local timestamped STT producing JSON/SRT/VTT.

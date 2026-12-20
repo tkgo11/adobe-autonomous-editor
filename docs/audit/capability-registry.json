@@ -5,9 +5,10 @@
     "baseline_premiere_handler_declarations": 52,
     "baseline_ae_case_declarations": 51,
     "premiere_handler_declarations": 63,
-    "ae_case_declarations": 59,
+    "ae_case_declarations": 60,
     "known_gap_groups": 15,
-    "live_observed_native_declarations": 3,
+    "live_observed_native_declarations": 4,
+    "live_observed_ame_contracts": 4,
     "offline_runtime_contracts": 9
   },
   "scope": "Tracked native declarations and known gap groups; user feature universe is still unbounded by host evidence",
@@ -5035,6 +5036,69 @@
       ]
     },
     {
+      "id": "after-effects.extendscript.inspectPropertyTree",
+      "version": 1,
+      "application": "After Effects",
+      "category": "effects",
+      "name": "inspectPropertyTree",
+      "introduced_since_baseline": true,
+      "supported_application_versions": {
+        "per_operation_certified": []
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "after-effects.extendscript"
+      ],
+      "permissions": [
+        "local_authorized_adobe_host"
+      ],
+      "native_api_references": [
+        "https://ae-scripting.docsforadobe.dev/"
+      ],
+      "alternative_execution_methods": [
+        "desktop_accessibility",
+        "adobe_scripting_where_available"
+      ],
+      "implementation_references": [
+        "runtime/ae_rpc.py#inspectPropertyTree"
+      ],
+      "input_schema": {
+        "envelope_reference": "schemas/ae_action_plan.schema.json",
+        "known_required_fields": {}
+      },
+      "output_schema": {
+        "type": "object",
+        "operation_specific_schema_available": false
+      },
+      "preconditions": [
+        "compatible_host"
+      ],
+      "expected_state_changes": [],
+      "verification_strategy": "Inspect typed native output",
+      "recovery_strategy": "Retry read after connection restored",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_BUT_HOST_PENDING",
+      "verification_status": "NOT_RUN",
+      "evidence": [
+        "Source declaration in runtime/ae_rpc.py"
+      ],
+      "remaining_limitations": [
+        "Host scenario and full operation-specific input/output contracts are pending"
+      ],
+      "host_observations": [
+        {
+          "platform": "Windows",
+          "host_build": "27.0.1x10",
+          "scenario": "gaussian_blur_property_tree_and_reopen",
+          "result": "PASS",
+          "evidence": "tests/host_ae.py"
+        }
+      ]
+    },
+    {
       "id": "after-effects.extendscript.inspectRenderQueue",
       "version": 1,
       "application": "After Effects",
@@ -7740,6 +7804,274 @@
       ],
       "remaining_limitations": [
         "Native end-to-end verification pending; direct same-speed hard cuts only"
+      ]
+    },
+    {
+      "id": "media-encoder.extendscript.inspect",
+      "version": 1,
+      "application": "Adobe Media Encoder",
+      "category": "rendering",
+      "name": "Standalone queue state and explicit Dynamic Link GUID discovery",
+      "supported_application_versions": {
+        "tested": [
+          "Windows AME 27.0.1 build 6"
+        ]
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Adobe Media Encoder",
+        "FFmpeg"
+      ],
+      "permissions": [
+        "local_authorized_adobe_host",
+        "dedicated_queue_session"
+      ],
+      "native_api_references": [
+        "https://ame-scripting.docsforadobe.dev/reference/index.html"
+      ],
+      "implementation_references": [
+        "runtime/ame_rpc.py"
+      ],
+      "alternative_execution_methods": [
+        "desktop_accessibility"
+      ],
+      "input_schema": {
+        "contract_reference": "docs/testing/media-encoder-host.md"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "preconditions": [
+        "dedicated fresh AME process"
+      ],
+      "expected_state_changes": [
+        "Standalone queue state and explicit Dynamic Link GUID discovery"
+      ],
+      "verification_strategy": "Native callbacks and decoded artifact checks",
+      "recovery_strategy": "Inspect receipt and partial output before a fresh-session retry to a new path",
+      "test_references": [
+        "tests/test_ame_rpc.py"
+      ],
+      "implementation_status": "IMPLEMENTED_BUT_HOST_PENDING",
+      "verification_status": "NOT_RUN",
+      "host_observations": [
+        {
+          "platform": "Windows",
+          "host_build": "27.0.1 build 6",
+          "scenario": "dedicated_ame_native_execution",
+          "result": "PASS_SCOPED",
+          "evidence": "docs/audit/windows-production-verification.md"
+        }
+      ],
+      "evidence": [
+        "docs/audit/windows-production-verification.md"
+      ],
+      "remaining_limitations": [
+        "Scenario-scoped evidence. Existing-session command dispatch, arbitrary source-range fidelity, persisted queues and macOS are pending"
+      ]
+    },
+    {
+      "id": "media-encoder.extendscript.encode",
+      "version": 1,
+      "application": "Adobe Media Encoder",
+      "category": "rendering",
+      "name": "Standalone preset encode with work-area and decoded artifact checks",
+      "supported_application_versions": {
+        "tested": [
+          "Windows AME 27.0.1 build 6"
+        ]
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Adobe Media Encoder",
+        "FFmpeg"
+      ],
+      "permissions": [
+        "local_authorized_adobe_host",
+        "dedicated_queue_session"
+      ],
+      "native_api_references": [
+        "https://ame-scripting.docsforadobe.dev/reference/index.html"
+      ],
+      "implementation_references": [
+        "runtime/ame_rpc.py"
+      ],
+      "alternative_execution_methods": [
+        "desktop_accessibility"
+      ],
+      "input_schema": {
+        "contract_reference": "docs/testing/media-encoder-host.md"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "preconditions": [
+        "dedicated fresh AME process"
+      ],
+      "expected_state_changes": [
+        "Standalone preset encode with work-area and decoded artifact checks"
+      ],
+      "verification_strategy": "Native callbacks and decoded artifact checks",
+      "recovery_strategy": "Inspect receipt and partial output before a fresh-session retry to a new path",
+      "test_references": [
+        "tests/test_ame_rpc.py"
+      ],
+      "implementation_status": "IMPLEMENTED_BUT_HOST_PENDING",
+      "verification_status": "NOT_RUN",
+      "host_observations": [
+        {
+          "platform": "Windows",
+          "host_build": "27.0.1 build 6",
+          "scenario": "dedicated_ame_native_execution",
+          "result": "PASS_SCOPED",
+          "evidence": "docs/audit/windows-production-verification.md"
+        }
+      ],
+      "evidence": [
+        "docs/audit/windows-production-verification.md"
+      ],
+      "remaining_limitations": [
+        "Scenario-scoped evidence. Existing-session command dispatch, arbitrary source-range fidelity, persisted queues and macOS are pending"
+      ]
+    },
+    {
+      "id": "media-encoder.extendscript.dynamic_link",
+      "version": 1,
+      "application": "Adobe Media Encoder",
+      "category": "rendering",
+      "name": "Explicit AEP composition GUID encode and decoded artifact checks",
+      "supported_application_versions": {
+        "tested": [
+          "Windows AME 27.0.1 build 6"
+        ]
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Adobe Media Encoder",
+        "FFmpeg"
+      ],
+      "permissions": [
+        "local_authorized_adobe_host",
+        "dedicated_queue_session"
+      ],
+      "native_api_references": [
+        "https://ame-scripting.docsforadobe.dev/reference/index.html"
+      ],
+      "implementation_references": [
+        "runtime/ame_rpc.py"
+      ],
+      "alternative_execution_methods": [
+        "desktop_accessibility"
+      ],
+      "input_schema": {
+        "contract_reference": "docs/testing/media-encoder-host.md"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "preconditions": [
+        "dedicated fresh AME process"
+      ],
+      "expected_state_changes": [
+        "Explicit AEP composition GUID encode and decoded artifact checks"
+      ],
+      "verification_strategy": "Native callbacks and decoded artifact checks",
+      "recovery_strategy": "Inspect receipt and partial output before a fresh-session retry to a new path",
+      "test_references": [
+        "tests/test_ame_rpc.py"
+      ],
+      "implementation_status": "IMPLEMENTED_BUT_HOST_PENDING",
+      "verification_status": "NOT_RUN",
+      "host_observations": [
+        {
+          "platform": "Windows",
+          "host_build": "27.0.1 build 6",
+          "scenario": "dedicated_ame_native_execution",
+          "result": "PASS_SCOPED",
+          "evidence": "docs/audit/windows-production-verification.md"
+        }
+      ],
+      "evidence": [
+        "docs/audit/windows-production-verification.md"
+      ],
+      "remaining_limitations": [
+        "Scenario-scoped evidence. Existing-session command dispatch, arbitrary source-range fidelity, persisted queues and macOS are pending"
+      ]
+    },
+    {
+      "id": "media-encoder.extendscript.cancel",
+      "version": 1,
+      "application": "Adobe Media Encoder",
+      "category": "rendering",
+      "name": "Cancellation marker and confirmed native batch stop",
+      "supported_application_versions": {
+        "tested": [
+          "Windows AME 27.0.1 build 6"
+        ]
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Adobe Media Encoder",
+        "FFmpeg"
+      ],
+      "permissions": [
+        "local_authorized_adobe_host",
+        "dedicated_queue_session"
+      ],
+      "native_api_references": [
+        "https://ame-scripting.docsforadobe.dev/reference/index.html"
+      ],
+      "implementation_references": [
+        "runtime/ame_rpc.py"
+      ],
+      "alternative_execution_methods": [
+        "desktop_accessibility"
+      ],
+      "input_schema": {
+        "contract_reference": "docs/testing/media-encoder-host.md"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "preconditions": [
+        "dedicated fresh AME process"
+      ],
+      "expected_state_changes": [
+        "Cancellation marker and confirmed native batch stop"
+      ],
+      "verification_strategy": "Native callbacks and decoded artifact checks",
+      "recovery_strategy": "Inspect receipt and partial output before a fresh-session retry to a new path",
+      "test_references": [
+        "tests/test_ame_rpc.py"
+      ],
+      "implementation_status": "IMPLEMENTED_BUT_HOST_PENDING",
+      "verification_status": "NOT_RUN",
+      "host_observations": [
+        {
+          "platform": "Windows",
+          "host_build": "27.0.1 build 6",
+          "scenario": "dedicated_ame_native_execution",
+          "result": "PASS_SCOPED",
+          "evidence": "docs/audit/windows-production-verification.md"
+        }
+      ],
+      "evidence": [
+        "docs/audit/windows-production-verification.md"
+      ],
+      "remaining_limitations": [
+        "Scenario-scoped evidence. Existing-session command dispatch, arbitrary source-range fidelity, persisted queues and macOS are pending"
       ]
     },
     {

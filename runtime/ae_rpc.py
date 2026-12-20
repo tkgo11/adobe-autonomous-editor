@@ -75,7 +75,7 @@ JS_RUNTIME = r'''
   }
   function requireProjectScope(op){
     if(op==="projectInfo"||op==="listEffects"||op==="listFonts"||op==="newProject"||op==="openProject")return;
-    if(!PAYLOAD.jobRoot&&(op==="inspectComp"||op==="inspectProperty"))return;
+    if(!PAYLOAD.jobRoot&&(op==="inspectComp"||op==="inspectProperty"||op==="inspectPropertyTree"))return;
     if(!authorizedProject())throw new Error("Active project is outside the authorized AE job or project identity");
   }
   function closeProject(){
@@ -116,7 +116,7 @@ JS_RUNTIME = r'''
       }
       var src=l.source;
       layers.push({id:l.id,index:i,name:l.name,inPoint:l.inPoint,outPoint:l.outPoint,startTime:l.startTime,
-        enabled:l.enabled,videoEnabled:typeof l.videoEnabled==="boolean"?l.videoEnabled:null,
+        enabled:l.enabled,videoEnabled:l.enabled,
         audioEnabled:typeof l.audioEnabled==="boolean"?l.audioEnabled:null,parentId:l.parent?l.parent.id:null,effects:names,
         sourceId:src?src.id:null,sourcePath:src&&src.file?src.file.fsName:null});
     }
@@ -288,6 +288,23 @@ JS_RUNTIME = r'''
     }
     if(!checkNativeValue(p,actual,value,input))throw new Error("Property value did not match readback");
   }
+  function inspectPropertyTree(root,a){
+    var rows=[], offset=a.offset||0, limit=a.limit||100, total=root.numProperties||0;
+    for(var i=offset+1;i<=total&&rows.length<limit;i++){
+      var p=root.property(i), row={index:i,name:p.name,matchName:p.matchName,
+        path:(a.path||[]).concat([i]),numProperties:p.numProperties||0};
+      if(!row.numProperties){
+        try{row.snapshot=inspectProperty(p);}catch(err){row.valueUnavailable=String(err);}
+        row.canVaryOverTime=p.canVaryOverTime===true;
+        row.canSetExpression=p.canSetExpression===true;
+        row.hasMin=p.hasMin===true;row.hasMax=p.hasMax===true;
+        if(row.hasMin)row.minValue=p.minValue;
+        if(row.hasMax)row.maxValue=p.maxValue;
+      }
+      rows.push(row);
+    }
+    return {total:total,offset:offset,limit:limit,items:rows};
+  }
   function keyIndex(p,spec){
     var key=spec.keyIndex!==undefined?Number(spec.keyIndex):p.nearestKeyIndex(Number(spec.time));
     if(!isFinite(key)||Math.floor(key)!==key||key<1||key>p.numKeys)throw new Error("Keyframe index out of range");
@@ -450,6 +467,7 @@ JS_RUNTIME = r'''
       case "inspectRenderQueue": details.renderQueue=inspectRenderQueue(a);break;
       case "inspectComp": details.composition=inspectComp(comp(a.comp));break;
       case "inspectProperty": c=comp(a.comp);l=layer(c,a);details.property=inspectProperty(prop(l,a.path));break;
+      case "inspectPropertyTree": c=comp(a.comp);l=layer(c,a);details.properties=inspectPropertyTree(prop(l,a.path||[]),a);break;
       case "newProject":
         requireReplaceableProject();
         if(!app.newProject()||!app.project||app.project.file||app.project.numItems!==0)throw new Error("New project was not created");
@@ -483,7 +501,7 @@ JS_RUNTIME = r'''
         c=comp(a.comp);l=layer(c,a);
         if(a.threeDLayer!==undefined)l.threeDLayer=!!a.threeDLayer;if(a.motionBlur!==undefined)l.motionBlur=!!a.motionBlur;if(a.adjustmentLayer!==undefined)l.adjustmentLayer=!!a.adjustmentLayer;
         if(a.guideLayer!==undefined)l.guideLayer=!!a.guideLayer;if(a.shy!==undefined)l.shy=!!a.shy;if(a.solo!==undefined)l.solo=!!a.solo;if(a.enabled!==undefined)l.enabled=!!a.enabled;
-        if(a.collapseTransformation!==undefined)l.collapseTransformation=!!a.collapseTransformation;if(a.locked!==undefined)l.locked=!!a.locked;if(a.audioEnabled!==undefined)l.audioEnabled=!!a.audioEnabled;if(a.videoEnabled!==undefined)l.videoEnabled=!!a.videoEnabled;
+        if(a.collapseTransformation!==undefined)l.collapseTransformation=!!a.collapseTransformation;if(a.locked!==undefined)l.locked=!!a.locked;if(a.audioEnabled!==undefined)l.audioEnabled=!!a.audioEnabled;if(a.videoEnabled!==undefined)l.enabled=a.videoEnabled;
         if(a.label!==undefined)l.label=Number(a.label);if(a.blendingMode!==undefined){var blend=BlendingMode[String(a.blendingMode)];if(blend===undefined)throw new Error("Invalid blending mode: "+a.blendingMode);l.blendingMode=blend;}break;
       case "setTextDocument": c=comp(a.comp);l=layer(c,a);setTextDoc(l,a);break;
       case "setProperty": c=comp(a.comp);l=layer(c,a);p=prop(l,a.path);writeValue(p,a.value,a.time);break;
@@ -555,7 +573,7 @@ JS_RUNTIME = r'''
       var nextAction=PAYLOAD.actions[i];
       requireProjectScope(nextAction.op);
       currentAction=nextAction;
-      var standalone=/^(newProject|openProject|closeProject|save|saveAs|renderQueueRender|projectInfo|listEffects|listFonts|inspectRenderQueue|inspectComp|inspectProperty)$/.test(currentAction.op);
+      var standalone=/^(newProject|openProject|closeProject|save|saveAs|renderQueueRender|projectInfo|listEffects|listFonts|inspectRenderQueue|inspectComp|inspectProperty|inspectPropertyTree)$/.test(currentAction.op);
       if(standalone&&openedUndo){openedUndo=false;app.endUndoGroup();}
       if(!standalone&&!openedUndo){app.beginUndoGroup(PAYLOAD.undoGroup||"Autonomous Editor");openedUndo=true;}
       result.actions.push(doAction(currentAction));
@@ -610,12 +628,22 @@ def _prepare_plan(plan: dict, *, allow_menu_commands: bool = False) -> dict:
             for field in ("linearizeWorkingSpace", "linearBlending"):
                 if field in action and type(action[field]) is not bool:
                     raise ValueError(f"{field} must be boolean")
-        if op in {"listEffects", "listFonts", "inspectRenderQueue"}:
+        if op in {"listEffects", "listFonts", "inspectRenderQueue", "inspectPropertyTree"}:
             for name, low, high in (("offset", 0, 100000), ("limit", 1, 500)):
                 if name in action and (type(action[name]) is not int or not low <= action[name] <= high):
                     raise ValueError(f"{op} {name} must be an integer from {low} to {high}")
         if op == "executeMenuCommand" and action.get("authorized") is True and not allow_menu_commands:
             raise ValueError("AE menu commands require separate operator authorization")
+        if op == "inspectPropertyTree":
+            path = action.get("path", [])
+            if not isinstance(path, list) or not all(isinstance(part, str) and part or type(part) is int and part > 0 for part in path):
+                raise ValueError("inspectPropertyTree requires a native property path array")
+        if op == "setLayerSwitches":
+            for field in ("audioEnabled", "videoEnabled", "enabled"):
+                if field in action and type(action[field]) is not bool:
+                    raise ValueError(f"{field} must be boolean")
+            if "videoEnabled" in action and "enabled" in action and action["videoEnabled"] != action["enabled"]:
+                raise ValueError("enabled and videoEnabled must agree")
         if op in {"setProperty", "addKeyframe", "inspectProperty", "setExpression"}:
             path = action.get("path")
             if not isinstance(path, list) or not path or not all(

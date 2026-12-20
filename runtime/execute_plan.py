@@ -348,6 +348,17 @@ class Executor:
                 return {"ok": False, "outcome": "NOT_DISPATCHED", "error": str(exc)}
             return ae_dispatch(afterfx, jsx, result, float(a.get("timeout", 120)))
 
+        if engine == "media_encoder":
+            from ame_rpc import run as run_ame
+            args = dict(a.get("args", {}))
+            try:
+                if args.get("output"):
+                    args["output"] = str(job_path(self.job, args["output"]))
+                receipt = run_ame(args, self.job, float(a.get("timeout", 300)))
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                return {"ok": False, "outcome": "UNKNOWN_OUTCOME", "error": str(exc)}
+            return {**receipt, "outcome": "RESPONSE_RECEIVED" if receipt.get("ok") else "UNKNOWN_OUTCOME"}
+
         if engine == "artifact":
             path = job_path(self.job, a["path"])
             if path.is_relative_to(self.job / "runtime"):
@@ -454,11 +465,13 @@ class Executor:
 
         try:
             required_artifact = premiere_output_path(self.job, action) if engine == "premiere" else None
+            if engine == "media_encoder" and action.get("args", {}).get("operation") != "inspect":
+                required_artifact = job_path(self.job, action["args"]["output"])
             if required_artifact is not None and not any(
                 check["engine"] == "artifact" and check.get("durable", True)
                 and job_path(self.job, check["path"]) == required_artifact for check in checks
             ):
-                raise ValueError("Premiere export requires a durable artifact check of its exact output path")
+                raise ValueError("Native export requires a durable artifact check of its exact output path")
         except (OSError, ValueError) as exc:
             return {"ok": False, "outcome": "NOT_DISPATCHED", "error": str(exc)}
 
@@ -469,7 +482,7 @@ class Executor:
             try:
                 files = evidence_paths(self.job, engine, action) if engine in EVIDENCE_ENGINES else []
                 before = {path: file_signature(path) for path in files}
-                inputs = evidence_inputs(action) if files else []
+                inputs = evidence_inputs(action)
                 input_stamps = [artifact_stamp(path) for path in inputs]
                 output_candidates = {
                     str(path): artifact_stamp(path) for path in (
@@ -490,6 +503,10 @@ class Executor:
                     if on_verify:
                         on_verify()
                     result = verify_evidence(engine, self.job, result, before, input_stamps)
+                if result.get("ok") is True and engine == "media_encoder":
+                    if any(artifact_stamp(Path(stamp["path"])) != stamp for stamp in input_stamps):
+                        raise ValueError("Media Encoder input changed during execution")
+                    result["inputDigests"] = input_stamps
                 if result.get("ok") is True and action.get("assertions"):
                     assertions = assertion_results(result, action["assertions"])
                     result = {**result, "ok": all(row["ok"] for row in assertions), "assertions": assertions}
@@ -609,6 +626,9 @@ def file_signature(path):
 
 
 def evidence_inputs(action):
+    if action.get("engine") == "media_encoder":
+        return [Path(value).resolve() for key, value in action.get("args", {}).items()
+                if key in {"source", "preset", "project"}]
     if action.get("engine") not in EVIDENCE_ENGINES:
         return []
     keys = ("media", "spec", "captions") if action["engine"] == "qc" else ("media",)

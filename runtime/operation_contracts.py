@@ -12,10 +12,10 @@ PREMIERE_READS = frozenset({
     "listTimeline", "listCaptionTracks", "listMarkers", "listVideoEffects", "listAudioEffects", "listVideoTransitions",
     "getComponents", "encoderStatus",
 })
-AFTER_EFFECTS_READS = frozenset({"projectInfo", "inspectComp", "inspectProperty", "listEffects", "listFonts", "inspectRenderQueue"})
+AFTER_EFFECTS_READS = frozenset({"projectInfo", "inspectComp", "inspectProperty", "inspectPropertyTree", "listEffects", "listFonts", "inspectRenderQueue"})
 EVIDENCE_ENGINES = frozenset({"analysis", "transcribe", "qc", "review"})
 ENGINES = frozenset({
-    "filmcraft", "effectcraft", "premiere", "after_effects", "desktop", "shell", "artifact",
+    "filmcraft", "effectcraft", "premiere", "after_effects", "media_encoder", "desktop", "shell", "artifact",
 }) | EVIDENCE_ENGINES
 PROJECT_PATH_OPERATIONS = frozenset({"createProject", "openProject", "saveProjectAs"})
 OPERATION_FIELDS = {
@@ -131,6 +131,8 @@ def verification_actions(action):
 
 def is_read_only(action):
     engine = action["engine"]
+    if engine == "media_encoder":
+        return action.get("args", {}).get("operation") == "inspect"
     if engine == "after_effects":
         rows = action.get("actions", [action.get("action")])
         return bool(rows) and all(isinstance(row, dict) and row.get("op") in AFTER_EFFECTS_READS for row in rows)
@@ -235,6 +237,14 @@ def validate_action(action, location, *, strict=False, depth=0, inherited_checks
             if not isinstance(row, dict) or not _text(row.get("op")):
                 _fail(location, "After Effects actions require an operation name")
             _fields(row, AFTER_EFFECTS_FIELDS.get(row["op"], {}), location)
+    elif engine == "media_encoder":
+        args = action.get("args")
+        if not isinstance(args, dict) or args.get("operation") not in {"inspect", "encode", "dynamic_link"}:
+            _fail(location, "Media Encoder requires inspect, encode or dynamic_link args")
+        if args["operation"] != "inspect":
+            _fields(args, {"source": "text", "preset": "text", "output": "text"}, location)
+            if args.get("exclusiveSession") is not True:
+                _fail(location, "Media Encoder encoding requires a dedicated session")
     elif engine == "desktop":
         steps = action.get("steps")
         if not isinstance(steps, list) or not steps or not all(
