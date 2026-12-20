@@ -451,22 +451,12 @@ JS_RUNTIME = r'''
             canVaryOverTime:parameter.canVaryOverTime===true,canSetExpression:parameter.canSetExpression===true};
           try{
             var value=parameter.value;
+            item.snapshot=serializeValue(parameter.propertyValueType,value);
+            item.keyCount=parameter.numKeys;
             if(typeof value==="number"&&isFinite(value)&&parameter.propertyValueType===PropertyValueType.OneD){
-              parameter.setValue(value);
-              if(!equalValue(parameter.value,value))throw new Error("Numeric value readback mismatch");
-              item.valueRoundTrip="PASS";
-              if(item.canVaryOverTime){
-                var probeTime=0.5,keyCount=parameter.numKeys;
-                parameter.setValueAtTime(probeTime,value);
-                var key=parameter.nearestKeyIndex(probeTime);
-                if(Math.abs(parameter.keyTime(key)-probeTime)>1e-8||!equalValue(parameter.keyValue(key),value))
-                  throw new Error("Keyframe readback mismatch");
-                parameter.removeKey(key);
-                if(parameter.numKeys!==keyCount)throw new Error("Keyframe removal readback mismatch");
-                item.animationRoundTrip="PASS";
-              }
-            }else item.valueRoundTrip="NOT_APPLICABLE";
-          }catch(parameterError){item.state="PARAMETER_ERROR";item.error=String(parameterError);}
+              item.probeState="NUMERIC_MUTATION_NOT_RUN";
+            }else item.probeState="READ_ONLY_ONLY";
+          }catch(parameterError){item.state="INSPECTION_ERROR";item.error=String(parameterError);}
           row.parameters.push(item);
         }
         row.state="ATTACHED";
@@ -474,7 +464,8 @@ JS_RUNTIME = r'''
       try{if(effect)effect.remove();}catch(cleanupError){row.cleanupError=String(cleanupError);}
       rows.push(row);
     }
-    return {available:true,offset:offset,limit:limit,total:catalog.length,items:rows};
+    return {available:true,offset:offset,limit:limit,total:catalog.length,items:rows,
+      mutationState:"NOT_RUN",reason:"Attached only to a disposable scratch layer. Parameter mutation requires a separately rendered verification fixture."};
   }
   function inspectFonts(action){
     if(!app.fonts||!app.fonts.allFonts)return {available:false, reason:"Fonts API requires a compatible After Effects host"};

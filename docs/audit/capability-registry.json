@@ -7,7 +7,7 @@
     "premiere_handler_declarations": 64,
     "ae_case_declarations": 61,
     "known_gap_groups": 15,
-    "live_observed_native_declarations": 14,
+    "live_observed_native_declarations": 13,
     "live_observed_ame_contracts": 4,
     "offline_runtime_contracts": 9
   },
@@ -5653,7 +5653,8 @@
         "after-effects.extendscript"
       ],
       "permissions": [
-        "local_authorized_adobe_host"
+        "local_authorized_adobe_host",
+        "project_access"
       ],
       "native_api_references": [
         "https://ae-scripting.docsforadobe.dev/"
@@ -5674,11 +5675,14 @@
         "operation_specific_schema_available": false
       },
       "preconditions": [
-        "compatible_host"
+        "compatible_host",
+        "authorized_target"
       ],
-      "expected_state_changes": [],
-      "verification_strategy": "Inspect typed native output",
-      "recovery_strategy": "Retry read after connection restored",
+      "expected_state_changes": [
+        "Verify operation-specific effects of probeEffectControls in native state"
+      ],
+      "verification_strategy": "Independent state readback or artifact assertions",
+      "recovery_strategy": "Reconcile native state before any retry",
       "test_references": [],
       "implementation_status": "IMPLEMENTED_BUT_HOST_PENDING",
       "verification_status": "NOT_RUN",
@@ -5687,15 +5691,6 @@
       ],
       "remaining_limitations": [
         "Host scenario and full operation-specific input/output contracts are pending"
-      ],
-      "host_observations": [
-        {
-          "platform": "Windows",
-          "host_build": "27.0.1x10",
-          "scenario": "after_effects_27_safe_mode_native_scenarios",
-          "result": "PASS_SCOPED",
-          "evidence": "docs/audit/windows-production-verification.md"
-        }
       ]
     },
     {

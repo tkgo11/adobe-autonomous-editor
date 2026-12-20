@@ -132,8 +132,9 @@ app.effects=[{matchName:'effect.a',displayName:'Effect A',category:'Test'}];
         output,state=self.run_plan([{"op":"probeEffectControls","offset":0,"limit":1}],host,managed=True)
         self.assertTrue(output["ok"],output)
         self.assertEqual(output["actions"][0]["effectProbe"]["items"][0]["state"],"ATTACHED")
-        self.assertEqual(output["actions"][0]["effectProbe"]["items"][0]["parameters"][0]["animationRoundTrip"],"PASS")
-        self.assertEqual(output["actions"][0]["effectProbe"]["items"][0]["parameters"][1]["valueRoundTrip"],"NOT_APPLICABLE")
+        self.assertEqual(output["actions"][0]["effectProbe"]["items"][0]["parameters"][0]["probeState"],"NUMERIC_MUTATION_NOT_RUN")
+        self.assertEqual(output["actions"][0]["effectProbe"]["items"][0]["parameters"][1]["probeState"],"READ_ONLY_ONLY")
+        self.assertEqual(output["actions"][0]["effectProbe"]["mutationState"],"NOT_RUN")
         self.assertTrue(state["removed"])
         with self.assertRaises(ValueError):
             ae_rpc.compile_jsx({"actions":[{"op":"probeEffectControls","limit":21}]},Path("result.json"))
