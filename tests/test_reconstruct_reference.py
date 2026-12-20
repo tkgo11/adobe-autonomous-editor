@@ -7,10 +7,25 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runtime"))
-from reconstruct_reference import analyze, audio_alignment_windows, compare, cut_spec, native_audio_plan
+from reconstruct_reference import analyze, audio_alignment_windows, compare, cut_spec, native_audio_plan, resolve_audio_sources
 
 
 class AudioAlignmentTests(unittest.TestCase):
+    def test_separate_audio_assets_resolve_relative_to_cut_and_validate_source_indices(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            asset = root / "dialogue.wav"
+            asset.write_bytes(b"fixture")
+            document = {"version": 1, "sources": [{"path": "dialogue.wav"}], "clips": [
+                {"source": 2, "sourceStartSeconds": 0, "timelineStartSeconds": 0, "durationSeconds": 1}]}
+            self.assertEqual(resolve_audio_sources(document, root / "cut.json"), [asset.resolve()])
+            self.assertEqual(native_audio_plan(document, 3, 2)[0]["source"], 2)
+            with self.assertRaises(ValueError):
+                native_audio_plan(document, 2, 2)
+            asset.unlink()
+            with self.assertRaises(ValueError):
+                resolve_audio_sources(document, root / "cut.json")
+
     def test_explicit_audio_plan_checks_source_and_timeline_bounds(self):
         plan = {"version": 1, "clips": [{"source": 0, "sourceStartSeconds": 0,
                  "timelineStartSeconds": 1, "durationSeconds": 1, "gainDb": [-3, -6]}]}

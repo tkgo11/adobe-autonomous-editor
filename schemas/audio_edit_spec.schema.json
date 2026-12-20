@@ -6,6 +6,13 @@
   "additionalProperties": false,
   "properties": {
     "version": {"const": 1},
+    "sources": {
+      "type": "array", "maxItems": 32,
+      "items": {
+        "type": "object", "required": ["path"], "additionalProperties": false,
+        "properties": {"path": {"type": "string", "minLength": 1}}
+      }
+    },
     "clips": {
       "type": "array",
       "maxItems": 256,

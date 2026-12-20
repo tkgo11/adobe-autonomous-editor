@@ -324,8 +324,15 @@ def compare(ffmpeg, ffprobe, reference, candidate):
 
 def native_audio_plan(document, source_count, timeline_duration):
     """Validate explicit source-based audio edits independently of inferred video cuts."""
-    if not isinstance(document, dict) or set(document) != {"version", "clips"} or document["version"] != 1:
+    if (not isinstance(document, dict) or set(document) - {"version", "clips", "sources"} or
+            not {"version", "clips"} <= set(document) or document["version"] != 1):
         raise ValueError("Audio plan requires version 1 and clips")
+    sources = document.get("sources", [])
+    if not isinstance(sources, list) or len(sources) > MAX_SOURCES or any(
+        not isinstance(source, dict) or set(source) != {"path"} or
+        not isinstance(source["path"], str) or not source["path"].strip() for source in sources
+    ):
+        raise ValueError("Audio sources must be a bounded array of nonempty file paths")
     if not isinstance(document["clips"], list) or len(document["clips"]) > MAX_SEGMENTS:
         raise ValueError("Audio plan clips must be a bounded array")
     clips = []
@@ -349,6 +356,19 @@ def native_audio_plan(document, source_count, timeline_duration):
             raise ValueError("Audio clip gainDb must contain two values within [-192, 12]")
         clips.append({**clip, "gainDb": gain})
     return clips
+
+
+def resolve_audio_sources(document, spec_path):
+    """Resolve additional audio assets relative to the cut specification."""
+    sources = document.get("sources", [])
+    resolved = []
+    for source in sources:
+        raw = Path(source["path"])
+        path = raw if raw.is_absolute() else spec_path.resolve().parent / raw
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"Audio source must be a regular local file: {path}")
+        resolved.append(path.resolve(strict=True))
+    return resolved
 
 
 def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, extension, timeout, audio_plan=None):
@@ -377,13 +397,20 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
         raise ValueError("This native cut builder accepts straight cuts only")
     sources = resolve_sources(spec, spec_path)
     timeline_duration = float(sum(row["endFrame"] - row["startFrame"] for row in spec["segments"]) / rate)
-    audio_clips = native_audio_plan(audio_plan, len(sources), timeline_duration) if audio_plan is not None else None
+    audio_clips = None
+    if audio_plan is not None:
+        additional_sources = audio_plan.get("sources", []) if isinstance(audio_plan, dict) else []
+        additional_count = len(additional_sources) if isinstance(additional_sources, list) else 0
+        audio_clips = native_audio_plan(audio_plan, len(sources) + additional_count, timeline_duration)
+    resolved_audio = resolve_audio_sources(audio_plan, spec_path) if audio_plan is not None else []
+    combined_sources = sources + resolved_audio
     last_frame = defaultdict(int)
     for row in spec["segments"]:
         last_frame[row["source"]] = max(last_frame[row["source"]], row["endFrame"])
     if audio_clips:
         for clip in audio_clips:
-            last_frame.setdefault(clip["source"], 0)
+            if clip["source"] < len(sources):
+                last_frame.setdefault(clip["source"], 0)
     source_rows = {}
     for index in sorted(last_frame):
         path, source_info = local_media(ffprobe, sources[index])
@@ -403,13 +430,21 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
         if len(signature_frames(ffmpeg, path, source_video, rate)) < last_frame[index]:
             raise ValueError(f"Source range exceeds decoded footage: {path}")
         source_rows[index] = (path, digest, bool(first_stream(source_info, "audio")))
-        for clip in audio_clips or []:
-            if clip["source"] == index:
-                audio = first_stream(source_info, "audio")
-                decoded_audio = audio_samples(ffmpeg, path, audio) if audio else []
-                duration = len(decoded_audio) / AUDIO_RATE
-                if not audio or clip["sourceStartSeconds"] + clip["durationSeconds"] > duration:
-                    raise ValueError(f"Audio range exceeds available source audio: {path}")
+    for source in sorted({clip["source"] for clip in audio_clips or [] if clip["source"] >= len(sources)}):
+        path = combined_sources[source]
+        digest = sha256_file(path)
+        if path.samefile(reference) or digest == reference_hash:
+            raise ValueError("The reference itself cannot be used as source audio")
+        source_rows[source] = (path, digest, True)
+    for source in sorted({clip["source"] for clip in audio_clips or []}):
+        path, _, _ = source_rows[source]
+        _, source_info = local_media(ffprobe, path)
+        audio = first_stream(source_info, "audio")
+        duration = len(audio_samples(ffmpeg, path, audio)) / AUDIO_RATE if audio else 0
+        required_end = max(clip["sourceStartSeconds"] + clip["durationSeconds"]
+                           for clip in audio_clips if clip["source"] == source)
+        if not audio or required_end > duration:
+            raise ValueError(f"Audio range exceeds available source audio: {path}")
     if (video.get("sample_aspect_ratio") not in {None, "N/A", "1:1"} or
             any(row.get("rotation") for row in video.get("side_data_list", []))):
         raise ValueError("Native cut requires an unrotated square-pixel reference")
@@ -481,7 +516,8 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
             expected.append({"name": name, "sourcePath": packaged[source], "audioEnabled": True,
                              "videoEnabled": False, "gainDb": clip["gainDb"], **timing})
         if audio_clips is not None:
-            write_json(work / "audio-plan.json", {"version": 1, "clips": audio_clips})
+            write_json(work / "audio-plan.json", {"version": 1, "clips": audio_clips,
+                       "sources": [{"path": str(path)} for path in resolved_audio]})
         write_json(work / "edit-spec.json", spec)
         write_json(work / "source-evidence.json", {"referenceSha256": reference_hash, "sources": [
             {"original": str(path), "packaged": str(packaged[index]), "sha256": digest,
