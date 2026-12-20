@@ -232,6 +232,22 @@ def audio_samples(ffmpeg, path, stream):
     return samples
 
 
+def audio_channel_samples(ffmpeg, path, stream):
+    """Decode each channel separately to the comparison rate for diagnostics."""
+    channels = int(stream.get("channels") or 0)
+    if not 1 <= channels <= 32:
+        raise ValueError(f"Unsupported audio channel count in {path}")
+    raw = decode(ffmpeg, path, stream, ["-af", f"aresample={AUDIO_RATE}:first_pts=0", "-ac", str(channels),
+                                        "-t", str(MAX_AUDIO_SAMPLES / AUDIO_RATE + 1), "-f", "s16le"])
+    interleaved = array("h", raw)
+    if sys.byteorder != "little":
+        interleaved.byteswap()
+    frames, remainder = divmod(len(interleaved), channels)
+    if not 0 < frames <= MAX_AUDIO_SAMPLES or remainder:
+        raise ValueError(f"Invalid or over-limit multichannel audio in {path}")
+    return [array("h", interleaved[channel::channels]) for channel in range(channels)]
+
+
 def audio_alignment_windows(reference, candidate):
     """Measure local alignment hypotheses without altering the timeline metric."""
     common = min(len(reference), len(candidate))
@@ -309,6 +325,21 @@ def compare(ffmpeg, ffprobe, reference, candidate):
         audio.update({"referenceSamples": len(before), "candidateSamples": len(after), "sampleRate": AUDIO_RATE,
                       "overlapRmseFullScale": math.sqrt(squared_error / common) / 32768})
         audio["alignmentHypotheses"] = audio_alignment_windows(before, after)
+        reference_channels = audio_channel_samples(ffmpeg, reference, left_audio)
+        candidate_channels = audio_channel_samples(ffmpeg, candidate, right_audio)
+        channel_reports = []
+        for channel_index, (reference_channel, candidate_channel) in enumerate(zip(reference_channels, candidate_channels)):
+            overlap = min(len(reference_channel), len(candidate_channel))
+            squared = sum((a - b) ** 2 for a, b in zip(reference_channel, candidate_channel))
+            channel_reports.append({"channel": channel_index, "referenceSamples": len(reference_channel),
+                                    "candidateSamples": len(candidate_channel),
+                                    "overlapRmseFullScale": math.sqrt(squared / overlap) / 32768})
+        audio["channelLayout"] = {"referenceChannels": len(reference_channels),
+                                  "candidateChannels": len(candidate_channels),
+                                  "channelsCompared": len(channel_reports),
+                                  "perChannel": channel_reports,
+                                  "allChannelCountsMatch": len(reference_channels) == len(candidate_channels) and
+                                  all(row["referenceSamples"] == row["candidateSamples"] for row in channel_reports)}
     if sha256_file(reference) != expected_observed["sha256"] or sha256_file(candidate) != actual_observed["sha256"]:
         raise ValueError("Comparison input changed during measurement")
     return {"version": 1, "observed": {"reference": expected_observed, "candidate": actual_observed},
@@ -318,7 +349,7 @@ def compare(ffmpeg, ffprobe, reference, candidate):
                       "worstFrames": [{"frame": index, "timeSeconds": float(index / rate), "rgbError": errors[index]}
                                       for index in worst]},
             "audio": audio, "limitations": ["Fixed timeline alignment; offsets increase error and are not automatically repaired.",
-                                            "Metrics cover first video and mono-downmixed first audio only; judge typography, effects, HDR, and multichannel audio independently.",
+                                             "Metrics cover first video and first audio stream, including mono and discrete channel-index comparisons at 8 kHz; channel remapping and other streams require independent review.",
                                             "Overlap metrics exclude missing/extra tails; compare frame and sample counts separately."]}
 
 

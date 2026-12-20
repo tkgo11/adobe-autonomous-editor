@@ -125,7 +125,7 @@ const effectParade={canAddProperty(){return true;},addProperty(name){
 }};
 const probeLayer={property(){return effectParade;}};
 const probeComposition={layers:{addSolid(){return probeLayer;}}};
-app.project={file:{fsName:path.join(base,'fixture.aep')},numItems:1,
+app.project={file:{fsName:path.join(base,'fixture.aep')},numItems:0,
  items:{addComp(){return probeComposition;}}};
 app.effects=[{matchName:'effect.a',displayName:'Effect A',category:'Test'}];
 """

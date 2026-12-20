@@ -75,7 +75,7 @@ JS_RUNTIME = r'''
   }
   function requireProjectScope(op){
     if(op==="projectInfo"||op==="listEffects"||op==="listFonts"||op==="newProject"||op==="openProject")return;
-    if(!PAYLOAD.jobRoot&&(op==="inspectComp"||op==="inspectProperty"||op==="inspectPropertyTree"||op==="probeEffectControls"))return;
+    if(!PAYLOAD.jobRoot&&(op==="inspectComp"||op==="inspectProperty"||op==="inspectPropertyTree"))return;
     if(!authorizedProject())throw new Error("Active project is outside the authorized AE job or project identity");
   }
   function closeProject(){
@@ -431,7 +431,8 @@ JS_RUNTIME = r'''
     return page;
   }
   function probeEffectControls(action){
-    if(!authorizedProject())throw new Error("Effect probing requires an owned disposable AE project");
+    if(!PAYLOAD.jobRoot||!authorizedProject()||app.project.numItems!==0)
+      throw new Error("Effect probing requires an empty owned disposable AE project");
     var catalog=app.effects, rows=[], offset=Number(action.offset||0), limit=Number(action.limit||10);
     if(!catalog||typeof catalog.length!=="number")return {available:false,items:[]};
     var composition=app.project.items.addComp("Effect Probe",64,64,1,1,24);

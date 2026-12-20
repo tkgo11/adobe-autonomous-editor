@@ -103,6 +103,30 @@ async def verify_premiere(args, work, report):
     require(video[0]["projectItemId"] == audio[0]["projectItemId"] == source_id, "Inserted A/V source IDs differ")
     require(video[0]["times"]["start"]["ticks"] == audio[0]["times"]["start"]["ticks"] == "0",
             "Inserted A/V timeline starts differ")
+    sequence_end_ticks = video[0]["times"]["end"]["ticks"]
+    await rpc("insertProjectItem", **target, projectItemId=source_id, timeTicks=sequence_end_ticks,
+              videoTrackIndex=0, audioTrackIndex=0, requireVideo=True, requireAudio=True, mode="insert")
+    timeline = await rpc("listTimeline", **target)
+    require(timeline["videoTracks"][0]["items"][1]["times"]["start"]["ticks"] == sequence_end_ticks and
+            timeline["audioTracks"][0]["items"][1]["times"]["start"]["ticks"] == sequence_end_ticks,
+            "Insert mode did not preserve the exact native sequence edge")
+    second_edge_ticks = timeline["videoTracks"][0]["items"][1]["times"]["end"]["ticks"]
+    await rpc("insertProjectItem", **target, projectItemId=source_id, timeTicks=second_edge_ticks,
+              videoTrackIndex=0, audioTrackIndex=0, requireVideo=True, requireAudio=True, mode="overwrite")
+    timeline = await rpc("listTimeline", **target)
+    require(timeline["videoTracks"][0]["items"][2]["times"]["start"]["ticks"] == second_edge_ticks and
+            timeline["audioTracks"][0]["items"][2]["times"]["start"]["ticks"] == second_edge_ticks,
+            "Overwrite mode did not preserve the exact native sequence edge")
+    inserted_items = [
+        {"mediaType": media_type, **clip["itemSelector"]}
+        for media_type, tracks in (("video", timeline["videoTracks"]), ("audio", timeline["audioTracks"]))
+        for clip in tracks[0]["items"][1:]
+    ]
+    await rpc("removeTrackItems", **target, items=inserted_items, ripple=False)
+    timeline = await rpc("listTimeline", **target)
+    video = timeline["videoTracks"][0]["items"]
+    audio = timeline["audioTracks"][0]["items"]
+    require(len(video) == len(audio) == 1, "Insertion scenario cleanup left unexpected clips")
     linked_items = [
         {"mediaType": "video", **video[0]["itemSelector"], "endTicks": video[0]["times"]["end"]["ticks"]},
         {"mediaType": "audio", **audio[0]["itemSelector"], "endTicks": audio[0]["times"]["end"]["ticks"]},
@@ -202,7 +226,7 @@ def main():
         "operations": [],
         "not_run": {
             "linked_selection_identity": "Track continuity is verified separately for audio and video; native link identity is pending.",
-            "split_trim_move_delete_and_ripple": "Timeline edge editing, linked edits and ripple invariants require expanded fixtures.",
+            "split_trim_move_delete_and_ripple": "Paired move and inward trim, paired ripple removal, and exact-edge Insert/Overwrite modes are verified by dedicated host evidence. Split/roll/slip/slide and automatic native link discovery still require expanded fixtures.",
             "keyframes_and_ame": "Animated effect round trips, AME completion and cancellation require expanded fixtures.",
             "remaining_capabilities": "Scope is limited to the operations and media checks recorded in this harness."
         }

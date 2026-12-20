@@ -12,7 +12,7 @@ PREMIERE_READS = frozenset({
     "listTimeline", "listCaptionTracks", "listMarkers", "listVideoEffects", "listAudioEffects", "listVideoTransitions",
     "getComponents", "encoderStatus",
 })
-AFTER_EFFECTS_READS = frozenset({"projectInfo", "inspectComp", "inspectProperty", "inspectPropertyTree", "probeEffectControls", "listEffects", "listFonts", "inspectRenderQueue"})
+AFTER_EFFECTS_READS = frozenset({"projectInfo", "inspectComp", "inspectProperty", "inspectPropertyTree", "listEffects", "listFonts", "inspectRenderQueue"})
 EVIDENCE_ENGINES = frozenset({"analysis", "transcribe", "qc", "review"})
 ENGINES = frozenset({
     "filmcraft", "effectcraft", "premiere", "after_effects", "media_encoder", "desktop", "shell", "artifact",
