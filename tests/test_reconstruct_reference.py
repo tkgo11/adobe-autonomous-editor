@@ -48,6 +48,37 @@ class AudioAlignmentTests(unittest.TestCase):
         self.assertEqual(silence["state"], "AMBIGUOUS")
         self.assertIsNone(silence["correlation"])
 
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg is required")
+    def test_stereo_channel_swap_is_reported_per_channel(self):
+        ffmpeg = shutil.which("ffmpeg")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            reference = root / "stereo-reference.wav"
+            swapped = root / "stereo-swapped.wav"
+            pcm_reference = root / "stereo-reference.mov"
+            pcm_swapped = root / "stereo-swapped.mov"
+            subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                            "aevalsrc=0.25*sin(2*PI*440*t)|0.5*sin(2*PI*880*t):s=48000:d=1",
+                            "-c:a", "pcm_s16le", str(reference)], check=True, capture_output=True, timeout=30)
+            subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-i", str(reference), "-af",
+                            "pan=stereo|c0=c1|c1=c0", "-c:a", "pcm_s16le", str(swapped)],
+                           check=True, capture_output=True, timeout=30)
+            subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                            "color=black:s=64x64:r=24:d=1", "-i", str(reference), "-map", "0:v:0", "-map", "1:a:0",
+                            "-c:v", "mpeg4", "-c:a", "pcm_s16le", str(pcm_reference)],
+                           check=True, capture_output=True, timeout=30)
+            subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                            "color=black:s=64x64:r=24:d=1", "-i", str(swapped), "-map", "0:v:0", "-map", "1:a:0",
+                            "-c:v", "mpeg4", "-c:a", "pcm_s16le", str(pcm_swapped)],
+                           check=True, capture_output=True, timeout=30)
+            report = compare(shutil.which("ffmpeg"), shutil.which("ffprobe"), pcm_reference, pcm_swapped)
+            channels = report["audio"]["channelLayout"]["perChannel"]
+            self.assertEqual(report["audio"]["channelLayout"]["referenceChannels"], 2)
+            self.assertEqual(report["audio"]["channelLayout"]["candidateChannels"], 2)
+            self.assertEqual(len(channels), 2)
+            self.assertGreater(channels[0]["overlapRmseFullScale"], 0.05)
+            self.assertGreater(channels[1]["overlapRmseFullScale"], 0.05)
+
 
 FFMPEG, FFPROBE = shutil.which("ffmpeg"), shutil.which("ffprobe")
 

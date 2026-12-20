@@ -44,11 +44,12 @@ def readback() -> list[dict]:
          "path": ["ADBE Effect Parade", "ADBE Gaussian Blur 2"], "offset": 0, "limit": 10},
         {"op": "inspectPropertyTree", "comp": comp, "name": "Synthetic",
          "path": ["ADBE Material Options Group"], "offset": 0, "limit": 30},
+        {"op": "probeEffectControls", "offset": 0, "limit": 10},
     ]
 
 
 def verify_readback(rows: list[dict]) -> None:
-    host, comp, text, opacity, mask, rect, effects, parameters, material = rows
+    host, comp, text, opacity, mask, rect, effects, parameters, material, effect_probe = rows
     require(bool(host["hostVersion"]), "Host version missing from live response")
     snapshot = comp["composition"]
     require(snapshot["width"] == 128 and snapshot["height"] == 72, "Composition resolution differs")
@@ -78,6 +79,10 @@ def verify_readback(rows: list[dict]) -> None:
     ], "Discovered effect parameter keyframes differ")
     require(any(row["matchName"] == "ADBE Casts Shadows" for row in material["properties"]["items"]),
             "Material property tree was not exposed")
+    probe = effect_probe["effectProbe"]
+    require(probe["available"] and 0 < len(probe["items"]) <= 10, "Bounded effect probe returned no controls")
+    require(all(row["state"] in {"ATTACHED", "FAILED"} for row in probe["items"]),
+            "Effect probe reported an invalid effect outcome")
 
 
 def host_test(args, work: Path) -> dict:
@@ -109,6 +114,7 @@ def host_test(args, work: Path) -> dict:
         {"op": "createComp", "name": comp, "width": 128, "height": 72, "fps": 24, "duration": 1},
         {"op": "setCompProperties", "comp": comp, "renderer": "ADBE Advanced 3d",
          "shutterAngle": 180, "shutterPhase": -90},
+        {"op": "probeEffectControls", "offset": 0, "limit": 10},
         {"op": "addFootageLayer", "comp": comp, "item": "Source", "name": "Synthetic"},
         {"op": "setLayerSwitches", "comp": comp, "name": "Synthetic", "audioEnabled": False},
         {"op": "addTextLayer", "comp": comp, "name": "Title", "text": "테스트 Title"},

@@ -5,9 +5,9 @@
     "baseline_premiere_handler_declarations": 52,
     "baseline_ae_case_declarations": 51,
     "premiere_handler_declarations": 64,
-    "ae_case_declarations": 60,
+    "ae_case_declarations": 61,
     "known_gap_groups": 15,
-    "live_observed_native_declarations": 13,
+    "live_observed_native_declarations": 14,
     "live_observed_ame_contracts": 4,
     "offline_runtime_contracts": 9
   },
@@ -5633,6 +5633,69 @@
       ],
       "remaining_limitations": [
         "Host scenario and full operation-specific input/output contracts are pending"
+      ]
+    },
+    {
+      "id": "after-effects.extendscript.probeEffectControls",
+      "version": 1,
+      "application": "After Effects",
+      "category": "effects",
+      "name": "probeEffectControls",
+      "introduced_since_baseline": true,
+      "supported_application_versions": {
+        "per_operation_certified": []
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "after-effects.extendscript"
+      ],
+      "permissions": [
+        "local_authorized_adobe_host"
+      ],
+      "native_api_references": [
+        "https://ae-scripting.docsforadobe.dev/"
+      ],
+      "alternative_execution_methods": [
+        "desktop_accessibility",
+        "adobe_scripting_where_available"
+      ],
+      "implementation_references": [
+        "runtime/ae_rpc.py#probeEffectControls"
+      ],
+      "input_schema": {
+        "envelope_reference": "schemas/ae_action_plan.schema.json",
+        "known_required_fields": {}
+      },
+      "output_schema": {
+        "type": "object",
+        "operation_specific_schema_available": false
+      },
+      "preconditions": [
+        "compatible_host"
+      ],
+      "expected_state_changes": [],
+      "verification_strategy": "Inspect typed native output",
+      "recovery_strategy": "Retry read after connection restored",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_BUT_HOST_PENDING",
+      "verification_status": "NOT_RUN",
+      "evidence": [
+        "Source declaration in runtime/ae_rpc.py"
+      ],
+      "remaining_limitations": [
+        "Host scenario and full operation-specific input/output contracts are pending"
+      ],
+      "host_observations": [
+        {
+          "platform": "Windows",
+          "host_build": "27.0.1x10",
+          "scenario": "after_effects_27_safe_mode_native_scenarios",
+          "result": "PASS_SCOPED",
+          "evidence": "docs/audit/windows-production-verification.md"
+        }
       ]
     },
     {

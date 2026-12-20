@@ -58,7 +58,9 @@ function withItems(items) {
                 + "\nprocess.stdout.write(JSON.stringify(state));\n",
                 encoding="utf-8",
             )
-            process = subprocess.run(["node", str(script)], check=True, capture_output=True, text=True, encoding="utf-8")
+            process = subprocess.run(["node", str(script)], capture_output=True, text=True, encoding="utf-8")
+            if process.returncode:
+                raise AssertionError(process.stderr or process.stdout)
             return json.loads(result.read_text(encoding="utf-8")), json.loads(process.stdout)
 
     def test_dirty_untitled_project_never_closes(self):
@@ -109,6 +111,32 @@ comp.renderers=['Classic 3D'];comp.renderer='Classic 3D';comp.shutterAngle=0;com
 withItems([comp]);
 """, fixture_scope=True)
             self.assertEqual(output["ok"], expected, output)
+
+    def test_effect_probe_batches_installed_controls_and_caps_page_size(self):
+        host="""
+const parameters=[
+ {name:'Amount',matchName:'amount',propertyValueType:PropertyValueType.OneD,value:10,numKeys:0,canVaryOverTime:true,
+  setValue(value){this.value=value;},setValueAtTime(time,value){this.keys=[time,value];this.numKeys=1;},
+  nearestKeyIndex(){return 1;},keyTime(){return this.keys[0];},keyValue(){return this.keys[1];},removeKey(){this.numKeys=0;}},
+ {name:'Mode',matchName:'mode',propertyValueType:PropertyValueType.CUSTOM_VALUE,value:null,numKeys:0}
+];
+const effectParade={canAddProperty(){return true;},addProperty(name){
+ return {name,matchName:name,numProperties:2,property(i){return parameters[i-1];},remove(){state.removed=true;}};
+}};
+const probeLayer={property(){return effectParade;}};
+const probeComposition={layers:{addSolid(){return probeLayer;}}};
+app.project={file:{fsName:path.join(base,'fixture.aep')},numItems:1,
+ items:{addComp(){return probeComposition;}}};
+app.effects=[{matchName:'effect.a',displayName:'Effect A',category:'Test'}];
+"""
+        output,state=self.run_plan([{"op":"probeEffectControls","offset":0,"limit":1}],host,managed=True)
+        self.assertTrue(output["ok"],output)
+        self.assertEqual(output["actions"][0]["effectProbe"]["items"][0]["state"],"ATTACHED")
+        self.assertEqual(output["actions"][0]["effectProbe"]["items"][0]["parameters"][0]["animationRoundTrip"],"PASS")
+        self.assertEqual(output["actions"][0]["effectProbe"]["items"][0]["parameters"][1]["valueRoundTrip"],"NOT_APPLICABLE")
+        self.assertTrue(state["removed"])
+        with self.assertRaises(ValueError):
+            ae_rpc.compile_jsx({"actions":[{"op":"probeEffectControls","limit":21}]},Path("result.json"))
 
     def test_comp_audio_gain_snapshot_uses_plan_channel_order(self):
         output, _ = self.run_plan([{"op": "inspectComp", "comp": 1}], """

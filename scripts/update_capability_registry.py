@@ -95,9 +95,10 @@ def host_entries(application, surface, path, parse, field_contracts, read_operat
             caps[-1]["host_observations"] = [{"platform": "Windows", "host_build": "27.0.1x10",
                                               "scenario": "read_only_catalog", "result": "PASS",
                                               "evidence": "docs/audit/windows-production-verification.md"}]
-        if surface == "after-effects.extendscript" and operation in {"inspectPropertyTree", "setCompProperties", "addCamera", "addLight", "setLayerSwitches"}:
+        if surface == "after-effects.extendscript" and operation in {"inspectPropertyTree", "probeEffectControls", "setCompProperties", "addCamera", "addLight", "setLayerSwitches"}:
+            observation = "bounded_disposable_installed_effect_parameter_probe" if operation == "probeEffectControls" else "after_effects_27_safe_mode_native_scenarios"
             caps[-1]["host_observations"] = [{"platform": "Windows", "host_build": "27.0.1x10",
-                                              "scenario": "after_effects_27_safe_mode_native_scenarios", "result": "PASS_SCOPED",
+                                              "scenario": observation, "result": "PASS_SCOPED",
                                               "evidence": "docs/audit/windows-production-verification.md"}]
     return len(before), caps
 
@@ -231,7 +232,7 @@ def main():
     ae_before, ae = host_entries(
         "After Effects", "after-effects.extendscript", AFTER_EFFECTS, ae_ops, AFTER_EFFECTS_FIELDS,
         {"projectInfo", "inspectProject", "inspectComp", "inspectLayer", "inspectProperty", "inspectPropertyTree", "listEffects", "listFonts",
-         "inspectRenderQueue"},
+         "inspectRenderQueue", "probeEffectControls"},
         "https://ae-scripting.docsforadobe.dev/", "schemas/ae_action_plan.schema.json",
     )
     gaps = gap_entries()

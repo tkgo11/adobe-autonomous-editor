@@ -75,7 +75,7 @@ JS_RUNTIME = r'''
   }
   function requireProjectScope(op){
     if(op==="projectInfo"||op==="listEffects"||op==="listFonts"||op==="newProject"||op==="openProject")return;
-    if(!PAYLOAD.jobRoot&&(op==="inspectComp"||op==="inspectProperty"||op==="inspectPropertyTree"))return;
+    if(!PAYLOAD.jobRoot&&(op==="inspectComp"||op==="inspectProperty"||op==="inspectPropertyTree"||op==="probeEffectControls"))return;
     if(!authorizedProject())throw new Error("Active project is outside the authorized AE job or project identity");
   }
   function closeProject(){
@@ -430,6 +430,51 @@ JS_RUNTIME = r'''
     }
     return page;
   }
+  function probeEffectControls(action){
+    if(!authorizedProject())throw new Error("Effect probing requires an owned disposable AE project");
+    var catalog=app.effects, rows=[], offset=Number(action.offset||0), limit=Number(action.limit||10);
+    if(!catalog||typeof catalog.length!=="number")return {available:false,items:[]};
+    var composition=app.project.items.addComp("Effect Probe",64,64,1,1,24);
+    var layer=composition.layers.addSolid([0.5,0.5,0.5],"Probe Layer",64,64,1,1);
+    for(var index=offset;index<Math.min(catalog.length,offset+limit);index++){
+      var entry=catalog[index], row={index:index,matchName:entry.matchName,displayName:entry.displayName,
+        category:entry.category,state:"UNTESTED",parameters:[]}, effect=null;
+      try{
+        var parade=layer.property("ADBE Effect Parade");
+        if(!parade.canAddProperty(row.matchName))throw new Error("canAddProperty returned false");
+        effect=parade.addProperty(row.matchName);
+        if(!effect||effect.matchName!==row.matchName)throw new Error("Attached effect identity differs");
+        for(var parameterIndex=1;parameterIndex<=effect.numProperties;parameterIndex++){
+          var parameter=effect.property(parameterIndex), item={index:parameterIndex,name:parameter.name,
+            matchName:parameter.matchName,valueType:String(parameter.propertyValueType),state:"INSPECTED",
+            canVaryOverTime:parameter.canVaryOverTime===true,canSetExpression:parameter.canSetExpression===true};
+          try{
+            var value=parameter.value;
+            if(typeof value==="number"&&isFinite(value)&&parameter.propertyValueType===PropertyValueType.OneD){
+              parameter.setValue(value);
+              if(!equalValue(parameter.value,value))throw new Error("Numeric value readback mismatch");
+              item.valueRoundTrip="PASS";
+              if(item.canVaryOverTime){
+                var probeTime=0.5,keyCount=parameter.numKeys;
+                parameter.setValueAtTime(probeTime,value);
+                var key=parameter.nearestKeyIndex(probeTime);
+                if(Math.abs(parameter.keyTime(key)-probeTime)>1e-8||!equalValue(parameter.keyValue(key),value))
+                  throw new Error("Keyframe readback mismatch");
+                parameter.removeKey(key);
+                if(parameter.numKeys!==keyCount)throw new Error("Keyframe removal readback mismatch");
+                item.animationRoundTrip="PASS";
+              }
+            }else item.valueRoundTrip="NOT_APPLICABLE";
+          }catch(parameterError){item.state="PARAMETER_ERROR";item.error=String(parameterError);}
+          row.parameters.push(item);
+        }
+        row.state="ATTACHED";
+      }catch(error){row.state="FAILED";row.error=String(error);}
+      try{if(effect)effect.remove();}catch(cleanupError){row.cleanupError=String(cleanupError);}
+      rows.push(row);
+    }
+    return {available:true,offset:offset,limit:limit,total:catalog.length,items:rows};
+  }
   function inspectFonts(action){
     if(!app.fonts||!app.fonts.allFonts)return {available:false, reason:"Fonts API requires a compatible After Effects host"};
     var families=app.fonts.allFonts, total=0;
@@ -475,6 +520,7 @@ JS_RUNTIME = r'''
         if(actualSpace!==a.workingSpace&&!(a.workingSpace===""&&actualSpace==="None"))throw new Error("Working color space readback mismatch");
         details.workingSpace=app.project.workingSpace;break;
       case "listEffects": details.effects=inspectEffects(a);break;
+      case "probeEffectControls": details.effectProbe=probeEffectControls(a);break;
       case "listFonts": details.fonts=inspectFonts(a);break;
       case "inspectRenderQueue": details.renderQueue=inspectRenderQueue(a);break;
       case "inspectComp": details.composition=inspectComp(comp(a.comp));break;
@@ -598,7 +644,7 @@ JS_RUNTIME = r'''
       var nextAction=PAYLOAD.actions[i];
       requireProjectScope(nextAction.op);
       currentAction=nextAction;
-      var standalone=/^(newProject|openProject|closeProject|save|saveAs|renderQueueRender|projectInfo|listEffects|listFonts|inspectRenderQueue|inspectComp|inspectProperty|inspectPropertyTree)$/.test(currentAction.op);
+      var standalone=/^(newProject|openProject|closeProject|save|saveAs|renderQueueRender|projectInfo|listEffects|listFonts|inspectRenderQueue|inspectComp|inspectProperty|inspectPropertyTree|probeEffectControls)$/.test(currentAction.op);
       if(standalone&&openedUndo){openedUndo=false;app.endUndoGroup();}
       if(!standalone&&!openedUndo){app.beginUndoGroup(PAYLOAD.undoGroup||"Autonomous Editor");openedUndo=true;}
       result.actions.push(doAction(currentAction));
@@ -659,10 +705,12 @@ def _prepare_plan(plan: dict, *, allow_menu_commands: bool = False) -> dict:
             for field, low, high in (("shutterAngle", 0, 720), ("shutterPhase", -360, 360)):
                 if field in action and (type(action[field]) not in (int, float) or not low <= action[field] <= high):
                     raise ValueError(f"{field} must be within [{low}, {high}]")
-        if op in {"listEffects", "listFonts", "inspectRenderQueue", "inspectPropertyTree"}:
+        if op in {"listEffects", "listFonts", "inspectRenderQueue", "inspectPropertyTree", "probeEffectControls"}:
             for name, low, high in (("offset", 0, 100000), ("limit", 1, 500)):
                 if name in action and (type(action[name]) is not int or not low <= action[name] <= high):
                     raise ValueError(f"{op} {name} must be an integer from {low} to {high}")
+            if op == "probeEffectControls" and action.get("limit", 10) > 20:
+                raise ValueError("probeEffectControls limit cannot exceed 20")
         if op == "executeMenuCommand" and action.get("authorized") is True and not allow_menu_commands:
             raise ValueError("AE menu commands require separate operator authorization")
         if op == "inspectPropertyTree":
