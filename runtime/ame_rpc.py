@@ -69,7 +69,10 @@ function readSourceInfo(){
   }catch(err){result.sourceMediaInfoError=String(err);}
 }
 function applyWorkArea(){
-  if(!plan.workArea)return;
+  if(!plan.workArea||plan.entireSource){
+    if(plan.entireSource)result.nativeWorkArea={method:"AME default source range",type:"implicit_entire",accepted:true};
+    return;
+  }
   var area=plan.workArea;
   var type=plan.entireSource?0:3; // Entire or Custom
   var useTicks=typeof wrapper.setWorkAreaInTicks==="function";

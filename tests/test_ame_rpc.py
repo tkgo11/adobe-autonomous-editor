@@ -129,17 +129,22 @@ const app={buildNumber:'fixture',getEncoderHost(){return host;},
                 method = "setWorkAreaInTicks" if ticks else "setWorkArea"
                 fixture = fixture.replace("METHOD", json.dumps(method)).replace("ACCEPTED", json.dumps(accepted))
                 start, end = ("0", "254016000000") if ticks else (0, 1)
-                area_type = 0 if entire else 3
+                area_type = 3
                 expected = json.dumps([area_type, start, end])
                 script = work / "test.js"
-                script.write_text(fixture + source + f"\nif(JSON.stringify(nativeRange)!==JSON.stringify({expected})"
+                expected_range = "undefined" if entire else expected
+                script.write_text(fixture + source + f"\nif(JSON.stringify(nativeRange)!==JSON.stringify({expected_range})"
                                   f"||started!=={json.dumps(accepted)})throw Error('Unexpected dispatch');",
                                   encoding="utf-8")
                 subprocess.run(["node", str(script)], check=True, capture_output=True, timeout=10)
                 result = json.loads((work / "result.json").read_text())
                 self.assertEqual(result["sourceMediaInfo"]["durationInTicks"], "243432000000")
-                self.assertEqual(result["nativeWorkArea"], {"method": method, "type": area_type, "start": start,
-                                                           "end": end, "accepted": accepted})
+                if entire:
+                    self.assertEqual(result["nativeWorkArea"], {"method": "AME default source range",
+                                                                 "type": "implicit_entire", "accepted": True})
+                else:
+                    self.assertEqual(result["nativeWorkArea"], {"method": method, "type": area_type,
+                                                                 "start": start, "end": end, "accepted": accepted})
                 self.assertEqual(result["ok"], accepted)
 
 

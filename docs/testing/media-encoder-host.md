@@ -23,6 +23,8 @@ The output must be new and inside the work directory. File encodes without a wor
 
 The Windows 27.0.1 short-source regression remains open. AME reported a one-second source through `ImporterMP4`, accepted Entire and Custom tick ranges, then emitted 23 decoded frames from a 24-frame fixture. Both attempts failed the runtime's duration checks. The same tests passed for a two-second segment from a longer 30 fps source and for a one-second AEP Dynamic Link render. Source-specific importer and preset behavior requires further verification.
 
+An endpoint sweep on the same source measured `end=1.0000` and `1.0208` seconds as 23 frames/0.9583 seconds; `end=1.0417` seconds as 25 frames/1.0417 seconds; and `end=1.0833` seconds as 25 frames/1.0417 seconds. These measurements show source/preset boundary quantization. The runner does not silently extend an output to claim the requested range.
+
 The mixed-engine executor accepts `{"engine":"media_encoder","args":PLAN,"timeout":300,"verify":ARTIFACT_CHECK}`. Version 2 execution plans require a typed artifact verification action, as with other mutations. A verified result is journaled and can resume without submitting another encode.
 
 For Dynamic Link discovery, use `{"operation":"inspect","project":"C:/projects/edit.aep"}`. Read `dynamicLinkItems` from the result. In a fresh dedicated AME session, submit `operation` as `dynamic_link` with `source` set to that project, an explicit `itemGuid` from discovery, and the same preset/output fields. The runner verifies that the GUID still exists before submission.
