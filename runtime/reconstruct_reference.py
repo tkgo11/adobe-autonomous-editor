@@ -163,6 +163,7 @@ def analyze(ffmpeg, ffprobe, reference, sources, cut_threshold=42, match_thresho
             raise ValueError("Combined source frame count exceeds the analysis limit")
         if sha256_file(path) != fingerprint["sha256"]:
             raise ValueError(f"Source changed during analysis: {path}")
+        fingerprint["hasAudio"] = first_stream(details, "audio") is not None
         source_details.append(fingerprint)
         for ordinal, frame in enumerate(source_frames):
             indexed[color_bin(frame)].append((ordinal, source_id, source_frames))
@@ -315,7 +316,7 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
             raise ValueError(f"Source requires framing or pixel aspect conform: {path}")
         if len(signature_frames(ffmpeg, path, source_video, rate)) < last_frame[index]:
             raise ValueError(f"Source range exceeds decoded footage: {path}")
-        source_rows[index] = (path, digest)
+        source_rows[index] = (path, digest, bool(first_stream(source_info, "audio")))
     if (video.get("sample_aspect_ratio") not in {None, "N/A", "1:1"} or
             any(row.get("rotation") for row in video.get("side_data_list", []))):
         raise ValueError("Native cut requires an unrotated square-pixel reference")
@@ -351,7 +352,7 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
                    {"op": "createComp", "name": comp, "width": video["width"], "height": video["height"],
                     "fps": float(rate), "duration": seconds(timeline_end)}]
         packaged = {}
-        for index, (path, digest) in source_rows.items():
+        for index, (path, digest, has_audio) in source_rows.items():
             name = f"Source {index + 1}"
             copy = work / f"source-{index + 1}{path.suffix.lower()}"
             shutil.copyfile(path, copy)
@@ -365,14 +366,17 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
             name = f"Shot {index:03d}"
             timing = {"startTime": seconds(elapsed - start), "inPoint": seconds(elapsed),
                       "outPoint": seconds(elapsed + end - start)}
+            has_audio = source_rows[source][2]
             actions.extend([{"op": "addFootageLayer", "comp": comp, "name": name, "item": f"Source {source + 1}"},
-                            {"op": "setLayerTiming", "comp": comp, "name": name, **timing}])
-            expected.append({"name": name, "sourcePath": packaged[source], **timing})
+                            {"op": "setLayerTiming", "comp": comp, "name": name, **timing},
+                            {"op": "setLayerSwitches", "comp": comp, "name": name, "audioEnabled": has_audio}])
+            expected.append({"name": name, "sourcePath": packaged[source], "audioEnabled": has_audio, **timing})
             elapsed += end - start
         write_json(work / "edit-spec.json", spec)
         write_json(work / "source-evidence.json", {"referenceSha256": reference_hash, "sources": [
-            {"original": str(path), "packaged": str(packaged[index]), "sha256": digest}
-            for index, (path, digest) in source_rows.items()]})
+            {"original": str(path), "packaged": str(packaged[index]), "sha256": digest,
+             "audioAvailable": has_audio}
+            for index, (path, digest, has_audio) in source_rows.items()]})
         inspection = {"op": "inspectComp", "comp": comp}
 
         def verify(snapshot):
@@ -385,6 +389,7 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
             for layer, target in zip(layers, reversed(expected)):
                 if (layer["name"] != target["name"] or not layer.get("sourcePath") or
                         Path(layer["sourcePath"]).resolve() != target["sourcePath"] or not layer["enabled"] or
+                        layer.get("audioEnabled") != target["audioEnabled"] or
                         any(abs(layer[key] - target[key]) >= seconds(0.25) for key in ("startTime", "inPoint", "outPoint"))):
                     raise ValueError(f"Native layer timing or source mismatch: {target['name']}")
 

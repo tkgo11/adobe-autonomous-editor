@@ -32,7 +32,8 @@ class ReferenceTests(unittest.TestCase):
             self.assertEqual([(shot["startFrame"], shot["endFrame"]) for shot in report["inferred"]["shots"]],
                              [(0, 24), (24, 48)])
             self.assertEqual(cut_spec(report)["segments"], [{"source": 0, "startFrame": 0, "endFrame": 24},
-                                                           {"source": 1, "startFrame": 0, "endFrame": 24}])
+                                                            {"source": 1, "startFrame": 0, "endFrame": 24}])
+            self.assertTrue(all(source["hasAudio"] for source in report["observed"]["sources"]))
             deficient = analyze(FFMPEG, FFPROBE, reference, [red])
             self.assertEqual(deficient["inferred"]["shots"][1]["reshoot"]["minimumActionFrames"], 24)
             with self.assertRaises(ValueError):

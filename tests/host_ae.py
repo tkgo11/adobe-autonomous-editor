@@ -51,6 +51,7 @@ def verify_readback(rows: list[dict]) -> None:
     layers = snapshot["layers"]
     require([row["name"] for row in layers] == ["Graphics", "Title", "Synthetic"], "Layer order differs")
     require(bool(snapshot["id"] and all(row["id"] for row in layers)), "Stable composition or layer identity unavailable")
+    require(layers[2]["audioEnabled"] is False, "Audio switch readback differs for silent source footage")
     require(any(effect["matchName"] == "ADBE Gaussian Blur 2" for effect in layers[1]["effects"]), "Gaussian Blur was not read back")
     require(text["property"]["value"]["text"] == "테스트 Title", "Unicode text readback differs")
     require(opacity["property"]["keys"] == [
@@ -89,6 +90,7 @@ def host_test(args, work: Path) -> dict:
         {"op": "importFile", "path": str(still), "name": "Source"},
         {"op": "createComp", "name": comp, "width": 128, "height": 72, "fps": 24, "duration": 1},
         {"op": "addFootageLayer", "comp": comp, "item": "Source", "name": "Synthetic"},
+        {"op": "setLayerSwitches", "comp": comp, "name": "Synthetic", "audioEnabled": False},
         {"op": "addTextLayer", "comp": comp, "name": "Title", "text": "테스트 Title"},
         {"op": "addEffect", "comp": comp, "name": "Title", "matchName": "ADBE Gaussian Blur 2"},
         {"op": "addMask", "comp": comp, "name": "Title", "maskName": "Host Mask", "shape": shape},

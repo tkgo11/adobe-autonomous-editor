@@ -116,7 +116,8 @@ JS_RUNTIME = r'''
       }
       var src=l.source;
       layers.push({id:l.id,index:i,name:l.name,inPoint:l.inPoint,outPoint:l.outPoint,startTime:l.startTime,
-        enabled:l.enabled,parentId:l.parent?l.parent.id:null,effects:names,
+        enabled:l.enabled,videoEnabled:typeof l.videoEnabled==="boolean"?l.videoEnabled:null,
+        audioEnabled:typeof l.audioEnabled==="boolean"?l.audioEnabled:null,parentId:l.parent?l.parent.id:null,effects:names,
         sourceId:src?src.id:null,sourcePath:src&&src.file?src.file.fsName:null});
     }
     return {id:c.id,name:c.name,width:c.width,height:c.height,pixelAspect:c.pixelAspect,duration:c.duration,frameDuration:c.frameDuration,layers:layers};
@@ -482,7 +483,7 @@ JS_RUNTIME = r'''
         c=comp(a.comp);l=layer(c,a);
         if(a.threeDLayer!==undefined)l.threeDLayer=!!a.threeDLayer;if(a.motionBlur!==undefined)l.motionBlur=!!a.motionBlur;if(a.adjustmentLayer!==undefined)l.adjustmentLayer=!!a.adjustmentLayer;
         if(a.guideLayer!==undefined)l.guideLayer=!!a.guideLayer;if(a.shy!==undefined)l.shy=!!a.shy;if(a.solo!==undefined)l.solo=!!a.solo;if(a.enabled!==undefined)l.enabled=!!a.enabled;
-        if(a.collapseTransformation!==undefined)l.collapseTransformation=!!a.collapseTransformation;if(a.locked!==undefined)l.locked=!!a.locked;if(a.audioEnabled!==undefined)l.audioEnabled=!!a.audioEnabled;
+        if(a.collapseTransformation!==undefined)l.collapseTransformation=!!a.collapseTransformation;if(a.locked!==undefined)l.locked=!!a.locked;if(a.audioEnabled!==undefined)l.audioEnabled=!!a.audioEnabled;if(a.videoEnabled!==undefined)l.videoEnabled=!!a.videoEnabled;
         if(a.label!==undefined)l.label=Number(a.label);if(a.blendingMode!==undefined){var blend=BlendingMode[String(a.blendingMode)];if(blend===undefined)throw new Error("Invalid blending mode: "+a.blendingMode);l.blendingMode=blend;}break;
       case "setTextDocument": c=comp(a.comp);l=layer(c,a);setTextDoc(l,a);break;
       case "setProperty": c=comp(a.comp);l=layer(c,a);p=prop(l,a.path);writeValue(p,a.value,a.time);break;
