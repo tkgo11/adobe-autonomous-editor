@@ -15,6 +15,7 @@ OUTPUT = ROOT / "docs/audit/capability-registry.json"
 PREMIERE = "templates/premiere-uxp/index.js"
 AFTER_EFFECTS = "runtime/ae_rpc.py"
 WINDOWS_AE_CATALOG_EVIDENCE = {"projectInfo", "listEffects", "listFonts"}
+WINDOWS_PREMIERE_LINKED_EDIT_EVIDENCE = {"editTrackItems"}
 sys.path.insert(0, str(ROOT / "runtime"))
 from operation_contracts import AFTER_EFFECTS_FIELDS, OPERATION_FIELDS, PREMIERE_READS
 
@@ -80,14 +81,18 @@ def host_entries(application, surface, path, parse, field_contracts, read_operat
             "evidence": [f"Source declaration in {path}"],
             "remaining_limitations": ["Host scenario and full operation-specific input/output contracts are pending"],
         })
+        if surface == "premiere.uxp" and operation in WINDOWS_PREMIERE_LINKED_EDIT_EVIDENCE:
+            caps[-1]["host_observations"] = [{"platform": "Windows", "host_build": "27.0.1",
+                                              "scenario": "linked_av_move_save_reopen", "result": "PASS_SCOPED",
+                                              "evidence": "docs/audit/windows-production-verification.md"}]
         if surface == "after-effects.extendscript" and operation in WINDOWS_AE_CATALOG_EVIDENCE:
             caps[-1]["host_observations"] = [{"platform": "Windows", "host_build": "27.0.1x10",
                                               "scenario": "read_only_catalog", "result": "PASS",
                                               "evidence": "docs/audit/windows-production-verification.md"}]
-        if surface == "after-effects.extendscript" and operation == "inspectPropertyTree":
+        if surface == "after-effects.extendscript" and operation in {"inspectPropertyTree", "setCompProperties", "addCamera", "addLight", "setLayerSwitches"}:
             caps[-1]["host_observations"] = [{"platform": "Windows", "host_build": "27.0.1x10",
-                                              "scenario": "gaussian_blur_property_tree_and_reopen", "result": "PASS",
-                                              "evidence": "tests/host_ae.py"}]
+                                              "scenario": "after_effects_27_safe_mode_native_scenarios", "result": "PASS_SCOPED",
+                                              "evidence": "docs/audit/windows-production-verification.md"}]
     return len(before), caps
 
 

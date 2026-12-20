@@ -7,10 +7,18 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runtime"))
-from reconstruct_reference import analyze, audio_alignment_windows, compare, cut_spec
+from reconstruct_reference import analyze, audio_alignment_windows, compare, cut_spec, native_audio_plan
 
 
 class AudioAlignmentTests(unittest.TestCase):
+    def test_explicit_audio_plan_checks_source_and_timeline_bounds(self):
+        plan = {"version": 1, "clips": [{"source": 0, "sourceStartSeconds": 0,
+                 "timelineStartSeconds": 1, "durationSeconds": 1, "gainDb": [-3, -6]}]}
+        self.assertEqual(native_audio_plan(plan, 1, 2)[0]["gainDb"], [-3, -6])
+        with self.assertRaises(ValueError):
+            native_audio_plan(plan, 1, 1)
+        with self.assertRaises(ValueError):
+            native_audio_plan(plan, 0, 2)
     def test_delayed_nonperiodic_audio_and_silence(self):
         import random
         generator = random.Random(42)
@@ -34,7 +42,8 @@ class ReferenceTests(unittest.TestCase):
     def test_two_shots_comparison_and_missing_asset(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            red, blue, reference = (root / name for name in ("red.mp4", "blue.mp4", "reference.mp4"))
+            red, blue, reference = (root / name for name in ("red.mp4", "blue.mp4", "reference.mov"))
+            broken_reference = root / "reference-untrimmed.mp4"
 
             def ffmpeg(*args):
                 subprocess.run([FFMPEG, "-v", "error", "-nostdin", *args], check=True, capture_output=True, timeout=30)
@@ -42,8 +51,13 @@ class ReferenceTests(unittest.TestCase):
             for path, color, tone in ((red, "red", 440), (blue, "blue", 880)):
                 ffmpeg("-f", "lavfi", "-i", f"color={color}:s=128x72:r=24:d=1", "-f", "lavfi", "-i",
                        f"sine=f={tone}:r=48000:d=1", "-c:v", "mpeg4", "-c:a", "aac", str(path))
+            ffmpeg("-i", str(red), "-i", str(blue), "-filter_complex",
+                   "[0:a]atrim=end_sample=48000,asetpts=N/SR/TB[a0];"
+                   "[1:a]atrim=end_sample=48000,asetpts=N/SR/TB[a1];"
+                   "[0:v][a0][1:v][a1]concat=n=2:v=1:a=1[v][a]",
+                   "-map", "[v]", "-map", "[a]", "-c:v", "mpeg4", "-c:a", "pcm_s16le", str(reference))
             ffmpeg("-i", str(red), "-i", str(blue), "-filter_complex", "concat=n=2:v=1:a=1[v][a]",
-                   "-map", "[v]", "-map", "[a]", "-c:v", "mpeg4", "-c:a", "aac", str(reference))
+                   "-map", "[v]", "-map", "[a]", "-c:v", "mpeg4", "-c:a", "aac", str(broken_reference))
             report = analyze(FFMPEG, FFPROBE, reference, [red, blue])
             self.assertEqual([(shot["startFrame"], shot["endFrame"]) for shot in report["inferred"]["shots"]],
                              [(0, 24), (24, 48)])
@@ -60,3 +74,5 @@ class ReferenceTests(unittest.TestCase):
             self.assertEqual((wrong["video"]["referenceFrames"], wrong["video"]["candidateFrames"]), (48, 24))
             self.assertGreater(wrong["video"]["overlapMeanRgbError"], 100)
             self.assertGreater(wrong["audio"]["overlapRmseFullScale"], 0.05)
+            shifted = compare(FFMPEG, FFPROBE, broken_reference, reference)
+            self.assertGreater(shifted["audio"]["overlapRmseFullScale"], 0.05)

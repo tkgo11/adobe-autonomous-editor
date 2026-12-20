@@ -42,11 +42,13 @@ def readback() -> list[dict]:
          "offset": 0, "limit": 10},
         {"op": "inspectPropertyTree", "comp": comp, "name": "Title",
          "path": ["ADBE Effect Parade", "ADBE Gaussian Blur 2"], "offset": 0, "limit": 10},
+        {"op": "inspectPropertyTree", "comp": comp, "name": "Synthetic",
+         "path": ["ADBE Material Options Group"], "offset": 0, "limit": 30},
     ]
 
 
 def verify_readback(rows: list[dict]) -> None:
-    host, comp, text, opacity, mask, rect, effects, parameters = rows
+    host, comp, text, opacity, mask, rect, effects, parameters, material = rows
     require(bool(host["hostVersion"]), "Host version missing from live response")
     snapshot = comp["composition"]
     require(snapshot["width"] == 128 and snapshot["height"] == 72, "Composition resolution differs")
@@ -74,6 +76,8 @@ def verify_readback(rows: list[dict]) -> None:
     require(amount["snapshot"]["keys"] == [
         {"index": 1, "time": 0, "value": 2}, {"index": 2, "time": 0.5, "value": 8},
     ], "Discovered effect parameter keyframes differ")
+    require(any(row["matchName"] == "ADBE Casts Shadows" for row in material["properties"]["items"]),
+            "Material property tree was not exposed")
 
 
 def host_test(args, work: Path) -> dict:
@@ -103,6 +107,8 @@ def host_test(args, work: Path) -> dict:
         {"op": "saveAs", "path": str(project)},
         {"op": "importFile", "path": str(still), "name": "Source"},
         {"op": "createComp", "name": comp, "width": 128, "height": 72, "fps": 24, "duration": 1},
+        {"op": "setCompProperties", "comp": comp, "renderer": "ADBE Advanced 3d",
+         "shutterAngle": 180, "shutterPhase": -90},
         {"op": "addFootageLayer", "comp": comp, "item": "Source", "name": "Synthetic"},
         {"op": "setLayerSwitches", "comp": comp, "name": "Synthetic", "audioEnabled": False},
         {"op": "addTextLayer", "comp": comp, "name": "Title", "text": "테스트 Title"},

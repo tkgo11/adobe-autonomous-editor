@@ -117,10 +117,14 @@ JS_RUNTIME = r'''
       var src=l.source;
       layers.push({id:l.id,index:i,name:l.name,inPoint:l.inPoint,outPoint:l.outPoint,startTime:l.startTime,
         enabled:l.enabled,videoEnabled:l.enabled,
-        audioEnabled:typeof l.audioEnabled==="boolean"?l.audioEnabled:null,parentId:l.parent?l.parent.id:null,effects:names,
+        audioEnabled:typeof l.audioEnabled==="boolean"?l.audioEnabled:null,
+        threeDLayer:typeof l.threeDLayer==="boolean"?l.threeDLayer:null,
+        parentId:l.parent?l.parent.id:null,effects:names,
         sourceId:src?src.id:null,sourcePath:src&&src.file?src.file.fsName:null});
     }
-    return {id:c.id,name:c.name,width:c.width,height:c.height,pixelAspect:c.pixelAspect,duration:c.duration,frameDuration:c.frameDuration,layers:layers};
+    return {id:c.id,name:c.name,width:c.width,height:c.height,pixelAspect:c.pixelAspect,duration:c.duration,
+      frameDuration:c.frameDuration,renderer:c.renderer,renderers:c.renderers,
+      activeCameraId:c.activeCamera?c.activeCamera.id:null,layers:layers};
   }
   function layer(c,spec){
     var index=spec.index===undefined?null:Number(spec.index), found=null;
@@ -290,9 +294,10 @@ JS_RUNTIME = r'''
   }
   function inspectPropertyTree(root,a){
     var rows=[], offset=a.offset||0, limit=a.limit||100, total=root.numProperties||0;
+    var basePath=a.path||[];
     for(var i=offset+1;i<=total&&rows.length<limit;i++){
       var p=root.property(i), row={index:i,name:p.name,matchName:p.matchName,
-        path:(a.path||[]).concat([i]),numProperties:p.numProperties||0};
+        path:basePath.concat([i]),numProperties:p.numProperties||0};
       if(!row.numProperties){
         try{row.snapshot=inspectProperty(p);}catch(err){row.valueUnavailable=String(err);}
         row.canVaryOverTime=p.canVaryOverTime===true;
@@ -525,7 +530,20 @@ JS_RUNTIME = r'''
       case "setMaskProperties": c=comp(a.comp);l=layer(c,a);var mp=targetMask(l,a);if(a.opacity!==undefined)mp.property("ADBE Mask Opacity").setValue(Number(a.opacity));if(a.feather!==undefined)mp.property("ADBE Mask Feather").setValue(a.feather);if(a.expansion!==undefined)mp.property("ADBE Mask Offset").setValue(Number(a.expansion));if(a.inverted!==undefined)mp.inverted=!!a.inverted;break;
       case "enableTimeRemap": c=comp(a.comp);l=layer(c,a);l.timeRemapEnabled=a.enabled!==false;break;
       case "setCompWorkArea": c=comp(a.comp);if(a.start!==undefined)c.workAreaStart=Number(a.start);if(a.duration!==undefined)c.workAreaDuration=Number(a.duration);break;
-      case "setCompProperties": c=comp(a.comp);if(a.duration!==undefined)c.duration=Number(a.duration);if(a.frameRate!==undefined)c.frameRate=Number(a.frameRate);if(a.displayStartTime!==undefined)c.displayStartTime=Number(a.displayStartTime);if(a.motionBlur!==undefined)c.motionBlur=!!a.motionBlur;break;
+      case "setCompProperties":
+        c=comp(a.comp);
+        if(a.renderer!==undefined){
+          var availableRenderers=c.renderers, rendererFound=false;
+          for(var rendererIndex=0;rendererIndex<availableRenderers.length;rendererIndex++)
+            if(availableRenderers[rendererIndex]===a.renderer)rendererFound=true;
+          if(!rendererFound)throw new Error("Composition renderer unavailable: "+a.renderer);
+          c.renderer=a.renderer;
+          if(c.renderer!==a.renderer)throw new Error("Composition renderer readback mismatch");
+        }
+        if(a.duration!==undefined)c.duration=Number(a.duration);if(a.frameRate!==undefined)c.frameRate=Number(a.frameRate);if(a.displayStartTime!==undefined)c.displayStartTime=Number(a.displayStartTime);if(a.motionBlur!==undefined)c.motionBlur=!!a.motionBlur;
+        if(a.shutterAngle!==undefined){c.shutterAngle=a.shutterAngle;if(c.shutterAngle!==a.shutterAngle)throw new Error("Shutter angle readback mismatch");}
+        if(a.shutterPhase!==undefined){c.shutterPhase=a.shutterPhase;if(c.shutterPhase!==a.shutterPhase)throw new Error("Shutter phase readback mismatch");}
+        break;
       case "addMarker": c=comp(a.comp);l=layer(c,a);p=l.property("ADBE Marker");var mv=new MarkerValue(a.comment||"");if(a.chapter)mv.chapter=a.chapter;if(a.url)mv.url=a.url;p.setValueAtTime(Number(a.time),mv);break;
       case "addEffect": c=comp(a.comp);l=layer(c,a);e=l.property("ADBE Effect Parade").addProperty(a.matchName);if(a.name)e.name=a.name;break;
       case "setEffectProperty":
@@ -628,6 +646,12 @@ def _prepare_plan(plan: dict, *, allow_menu_commands: bool = False) -> dict:
             for field in ("linearizeWorkingSpace", "linearBlending"):
                 if field in action and type(action[field]) is not bool:
                     raise ValueError(f"{field} must be boolean")
+        if op == "setCompProperties":
+            if "renderer" in action and (not isinstance(action["renderer"], str) or not action["renderer"]):
+                raise ValueError("renderer must be a nonempty native renderer name")
+            for field, low, high in (("shutterAngle", 0, 720), ("shutterPhase", -360, 360)):
+                if field in action and (type(action[field]) not in (int, float) or not low <= action[field] <= high):
+                    raise ValueError(f"{field} must be within [{low}, {high}]")
         if op in {"listEffects", "listFonts", "inspectRenderQueue", "inspectPropertyTree"}:
             for name, low, high in (("offset", 0, 100000), ("limit", 1, 500)):
                 if name in action and (type(action[name]) is not int or not low <= action[name] <= high):

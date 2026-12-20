@@ -82,5 +82,38 @@ class PremiereCaptionEncoderContractTests(unittest.TestCase):
         self.assertNotIn("renameCaptionTrack", PREMIERE_CLIP_MUTATIONS)
 
 
+class PremiereBatchClipContractTests(unittest.TestCase):
+    def test_linked_clip_move_requires_inspected_a_v_ranges_and_verification(self):
+        items = [
+            {"mediaType": media, "trackId": index, "projectItemId": "clip", "startTicks": "0", "endTicks": "10"}
+            for index, media in ((1, "video"), (2, "audio"))
+        ]
+        action = {"engine": "premiere", "op": "editTrackItems", "args": {
+            "projectGuid": PROJECT, "sequenceGuid": SEQUENCE, "items": items, "moveBySeconds": 0.5},
+            "verify": {"engine": "premiere", "op": "listTimeline", "args": {
+                "projectGuid": PROJECT, "sequenceGuid": SEQUENCE},
+                "assertions": [{"path": "/result/videoTracks/0/items/0/start", "op": "approx",
+                                "value": 0.5, "tolerance": 0.000001}]}}
+        validate_action(action, "linked move", strict=True)
+        self.assertIn("editTrackItems", PREMIERE_SEQUENCE_MUTATIONS)
+        self.assertNotIn("editTrackItems", PREMIERE_CLIP_MUTATIONS)
+
+    def test_invalid_batch_ranges_and_edit_modes_are_rejected(self):
+        base = {"engine": "premiere", "op": "editTrackItems", "args": {
+            "projectGuid": PROJECT, "sequenceGuid": SEQUENCE, "items": [
+                {"mediaType": "video", "trackId": 1, "projectItemId": "clip", "startTicks": "0", "endTicks": "10"}],
+            "moveBySeconds": 1}, "verify": {"engine": "premiere", "op": "listTimeline", "args": {
+                "projectGuid": PROJECT, "sequenceGuid": SEQUENCE},
+                "assertions": [{"path": "/result/videoTracks/0/items/0/start", "op": "approx",
+                                "value": 0.5, "tolerance": 0.000001}]}}
+        for changes in ({"moveBySeconds": 0}, {"trimStartBySeconds": -1},
+                        {"trimEndBySeconds": 1, "moveBySeconds": 1},
+                        {"items": [{"mediaType": "audio", "trackId": 1, "projectItemId": "clip",
+                                    "startTicks": "0", "endTicks": "bad"}], "moveBySeconds": 1}):
+            broken = {**base, "args": {**base["args"], **changes}}
+            with self.subTest(changes=changes), self.assertRaises(SystemExit):
+                validate_action(broken, "invalid batch edit", strict=True)
+
+
 if __name__ == "__main__":
     unittest.main()

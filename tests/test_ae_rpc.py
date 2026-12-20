@@ -100,6 +100,16 @@ Object.defineProperty(layer,'enabled',{get(){return true;},set(v){state.videoEna
         self.assertTrue(output["ok"], output)
         self.assertFalse(state["videoEnabled"])
 
+    def test_renderer_selection_rejects_unavailable_renderer(self):
+        for requested, expected in (("Classic 3D", True), ("Missing", False)):
+            output, _ = self.run_plan([{"op":"setCompProperties", "comp":1, "renderer":requested,
+                                            "shutterAngle":180,"shutterPhase":-90}], """
+const comp = new CompItem('Comp',1,[]);
+comp.renderers=['Classic 3D'];comp.renderer='Classic 3D';comp.shutterAngle=0;comp.shutterPhase=0;
+withItems([comp]);
+""", fixture_scope=True)
+            self.assertEqual(output["ok"], expected, output)
+
     def test_missing_dirty_state_fails_closed(self):
         output, state = self.run_plan([{"op": "newProject"}], """
 app.project = {numItems: 0, file: null, close() { state.closed = true; }};

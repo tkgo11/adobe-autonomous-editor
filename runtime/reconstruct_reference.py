@@ -322,7 +322,36 @@ def compare(ffmpeg, ffprobe, reference, candidate):
                                             "Overlap metrics exclude missing/extra tails; compare frame and sample counts separately."]}
 
 
-def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, extension, timeout):
+def native_audio_plan(document, source_count, timeline_duration):
+    """Validate explicit source-based audio edits independently of inferred video cuts."""
+    if not isinstance(document, dict) or set(document) != {"version", "clips"} or document["version"] != 1:
+        raise ValueError("Audio plan requires version 1 and clips")
+    if not isinstance(document["clips"], list) or len(document["clips"]) > MAX_SEGMENTS:
+        raise ValueError("Audio plan clips must be a bounded array")
+    clips = []
+    for clip in document["clips"]:
+        if not isinstance(clip, dict) or set(clip) - {"source", "sourceStartSeconds", "timelineStartSeconds", "durationSeconds", "gainDb"}:
+            raise ValueError("Audio clip contains unsupported fields")
+        source = clip.get("source")
+        if type(source) is not int or not 0 <= source < source_count:
+            raise ValueError("Audio clip source is outside the cut source list")
+        for field in ("sourceStartSeconds", "timelineStartSeconds", "durationSeconds"):
+            if type(clip.get(field)) not in (int, float) or not math.isfinite(clip[field]):
+                raise ValueError(f"Audio clip {field} must be finite")
+        if min(clip["sourceStartSeconds"], clip["timelineStartSeconds"]) < 0 or clip["durationSeconds"] <= 0:
+            raise ValueError("Audio clip ranges must be positive and nonnegative")
+        if clip["timelineStartSeconds"] + clip["durationSeconds"] > timeline_duration + 1e-7:
+            raise ValueError("Audio clip exceeds the composition duration")
+        gain = clip.get("gainDb", [0, 0])
+        if not isinstance(gain, list) or len(gain) != 2 or any(
+            type(value) not in (int, float) or not math.isfinite(value) or not -192 <= value <= 12 for value in gain
+        ):
+            raise ValueError("Audio clip gainDb must contain two values within [-192, 12]")
+        clips.append({**clip, "gainDb": gain})
+    return clips
+
+
+def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, extension, timeout, audio_plan=None):
     """Create a new job-owned AEP, render, reopen and independently compare."""
     job = job.resolve(strict=True)
     state_path = checked_directory(job / "plans") / "init_state.json"
@@ -347,9 +376,14 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
     if spec["transition"]:
         raise ValueError("This native cut builder accepts straight cuts only")
     sources = resolve_sources(spec, spec_path)
+    timeline_duration = float(sum(row["endFrame"] - row["startFrame"] for row in spec["segments"]) / rate)
+    audio_clips = native_audio_plan(audio_plan, len(sources), timeline_duration) if audio_plan is not None else None
     last_frame = defaultdict(int)
     for row in spec["segments"]:
         last_frame[row["source"]] = max(last_frame[row["source"]], row["endFrame"])
+    if audio_clips:
+        for clip in audio_clips:
+            last_frame.setdefault(clip["source"], 0)
     source_rows = {}
     for index in sorted(last_frame):
         path, source_info = local_media(ffprobe, sources[index])
@@ -369,6 +403,13 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
         if len(signature_frames(ffmpeg, path, source_video, rate)) < last_frame[index]:
             raise ValueError(f"Source range exceeds decoded footage: {path}")
         source_rows[index] = (path, digest, bool(first_stream(source_info, "audio")))
+        for clip in audio_clips or []:
+            if clip["source"] == index:
+                audio = first_stream(source_info, "audio")
+                decoded_audio = audio_samples(ffmpeg, path, audio) if audio else []
+                duration = len(decoded_audio) / AUDIO_RATE
+                if not audio or clip["sourceStartSeconds"] + clip["durationSeconds"] > duration:
+                    raise ValueError(f"Audio range exceeds available source audio: {path}")
     if (video.get("sample_aspect_ratio") not in {None, "N/A", "1:1"} or
             any(row.get("rotation") for row in video.get("side_data_list", []))):
         raise ValueError("Native cut requires an unrotated square-pixel reference")
@@ -418,12 +459,29 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
             name = f"Shot {index:03d}"
             timing = {"startTime": seconds(elapsed - start), "inPoint": seconds(elapsed),
                       "outPoint": seconds(elapsed + end - start)}
-            has_audio = source_rows[source][2]
+            has_audio = source_rows[source][2] and audio_clips is None
             actions.extend([{"op": "addFootageLayer", "comp": comp, "name": name, "item": f"Source {source + 1}"},
                             {"op": "setLayerTiming", "comp": comp, "name": name, **timing},
                             {"op": "setLayerSwitches", "comp": comp, "name": name, "audioEnabled": has_audio}])
             expected.append({"name": name, "sourcePath": packaged[source], "audioEnabled": has_audio, **timing})
             elapsed += end - start
+        for index, clip in enumerate(audio_clips or [], 1):
+            name = f"Audio {index:03d}"
+            source = clip["source"]
+            timing = {"startTime": clip["timelineStartSeconds"] - clip["sourceStartSeconds"],
+                      "inPoint": clip["timelineStartSeconds"],
+                      "outPoint": clip["timelineStartSeconds"] + clip["durationSeconds"]}
+            actions.extend([
+                {"op": "addFootageLayer", "comp": comp, "name": name, "item": f"Source {source + 1}"},
+                {"op": "setLayerTiming", "comp": comp, "name": name, **timing},
+                {"op": "setLayerSwitches", "comp": comp, "name": name, "audioEnabled": True, "videoEnabled": False},
+                {"op": "setProperty", "comp": comp, "name": name,
+                 "path": ["ADBE Audio Group", "ADBE Audio Levels"], "value": clip["gainDb"]},
+            ])
+            expected.append({"name": name, "sourcePath": packaged[source], "audioEnabled": True,
+                             "videoEnabled": False, **timing})
+        if audio_clips is not None:
+            write_json(work / "audio-plan.json", {"version": 1, "clips": audio_clips})
         write_json(work / "edit-spec.json", spec)
         write_json(work / "source-evidence.json", {"referenceSha256": reference_hash, "sources": [
             {"original": str(path), "packaged": str(packaged[index]), "sha256": digest,
@@ -440,7 +498,8 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
                 raise ValueError("Native composition raster, timing or layer count differs from the requested cut")
             for layer, target in zip(layers, reversed(expected)):
                 if (layer["name"] != target["name"] or not layer.get("sourcePath") or
-                        Path(layer["sourcePath"]).resolve() != target["sourcePath"] or not layer["enabled"] or
+                        Path(layer["sourcePath"]).resolve() != target["sourcePath"] or
+                        layer["enabled"] != target.get("videoEnabled", True) or
                         layer.get("audioEnabled") != target["audioEnabled"] or
                         any(abs(layer[key] - target[key]) >= seconds(0.25) for key in ("startTime", "inPoint", "outPoint"))):
                     raise ValueError(f"Native layer timing or source mismatch: {target['name']}")
@@ -507,6 +566,7 @@ def main():
     native.add_argument("--output-template", required=True)
     native.add_argument("--extension", choices=(".avi", ".mov", ".mp4"), required=True)
     native.add_argument("--timeout", type=float, default=600)
+    native.add_argument("--audio-plan", type=Path, help="Explicit source audio ranges, timeline positions and stereo dB gains")
     for command in (analysis, comparison):
         command.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
@@ -516,7 +576,8 @@ def main():
                 raise ValueError("After Effects timeout must be within (0,3600] seconds")
             restore_job_media_path(args.job_root / "analysis/environment.json")
             receipt = native_cut(args.job_root, args.cut_spec, args.reference, args.ffmpeg or shutil.which("ffmpeg"),
-                                 args.ffprobe or shutil.which("ffprobe"), args.output_template, args.extension, args.timeout)
+                                 args.ffprobe or shutil.which("ffprobe"), args.output_template, args.extension, args.timeout,
+                                 json.loads(args.audio_plan.read_text(encoding="utf-8")) if args.audio_plan else None)
             print(json.dumps(receipt, ensure_ascii=False))
             return 0 if receipt["ok"] else 2
         if not args.ffmpeg or not args.ffprobe:

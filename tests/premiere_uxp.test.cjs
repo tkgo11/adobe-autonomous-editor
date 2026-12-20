@@ -20,7 +20,7 @@ function loadBridge(premiere = {}, project = null, websocket = class {}) {
           Guid: { fromString: value => value },
           Project: { getActiveProject: async () => project, getProject: value => value === project?.guid ? project : null },
           Constants: { TrackItemType: { CLIP: 1 } },
-          TickTime: { createWithSeconds: time },
+          TickTime: { createWithSeconds: time, createWithTicks: ticks => ({ ticks, seconds: Number(ticks) / 254016000000 }) },
           ClipProjectItem: { cast: item => item },
           ...premiere
         };
@@ -558,6 +558,157 @@ test("moving an identified clip into an occupied interval is rejected before the
   assert.equal(result.ok, false);
   assert.match(result.error, /overlap/);
   assert.equal(mutated, false);
+});
+
+function batchTimeline({ noOpAudio = false, changeUnrelated = false } = {}) {
+  let locked = false;
+  let transactions = 0;
+  const actions = [];
+  const createClip = (mediaType, projectItemId, start, end, sourceIn = 1) => {
+    let sourceOut = sourceIn + end - start;
+    const createAction = (operation, target, apply) => {
+      assert.equal(locked, true, "construct native actions inside lockedAccess");
+      return () => {
+        assert.equal(locked, true, "execute the compound transaction inside lockedAccess");
+        actions.push([mediaType, projectItemId, operation, target]);
+        if (!(noOpAudio && mediaType === "audio")) apply();
+        if (changeUnrelated) other.range.end++;
+      };
+    };
+    return {
+      ...clipAt(projectItemId, start),
+      getStartTime: async () => time(start), getEndTime: async () => time(end),
+      getInPoint: async () => time(sourceIn), getOutPoint: async () => time(sourceOut),
+      isSpeedReversed: async () => false,
+      createMoveAction: delta => createAction("move", delta.seconds, () => { start += delta.seconds; end += delta.seconds; }),
+      createSetStartAction: target => createAction("head", target.seconds, () => { sourceIn += target.seconds - start; start = target.seconds; }),
+      createSetEndAction: target => createAction("tail", target.seconds, () => { sourceOut += target.seconds - end; end = target.seconds; })
+    };
+  };
+  const video = createClip("video", "target", 0, 3);
+  const audio = createClip("audio", "target", 0, 3, 0);
+  const neighbor = createClip("video", "neighbor", 3, 5);
+  const other = { range: { end: 9 }, ...clipAt("unrelated", 7, { getEndTime: async () => time(other.range.end) }) };
+  const videoItems = [video, neighbor, other];
+  const audioItems = [audio];
+  // Return fresh wrappers on every enumeration; readback must not rely on object identity.
+  const videoTrack = { id: 7, getTrackItems: () => videoItems.map(item => ({ ...item })) };
+  const audioTrack = { id: 7, getTrackItems: () => audioItems.map(item => ({ ...item })) };
+  const project = sequenceWith({
+    getVideoTrack: async () => videoTrack, getVideoTrackCount: async () => 1,
+    getAudioTrack: async () => audioTrack, getAudioTrackCount: async () => 1
+  });
+  project.lockedAccess = callback => {
+    assert.equal(locked, false);
+    locked = true;
+    try { callback(); } finally { locked = false; }
+  };
+  const execute = project.executeTransaction;
+  project.executeTransaction = (callback, label) => {
+    assert.equal(locked, true);
+    assert.equal(label, "Edit selected track items");
+    transactions++;
+    return execute(callback);
+  };
+  const args = { projectGuid, sequenceGuid, items: [
+    { mediaType: "video", ...clipArguments().itemSelector, endTicks: time(3).ticks },
+    { mediaType: "audio", ...clipArguments().itemSelector, endTicks: time(3).ticks }
+  ] };
+  return { invoke: loadBridge({}, project), project, actions, args, videoItems, audioItems, audioTrack, get transactions() { return transactions; } };
+}
+
+test("batch move edits explicit A/V clips in one locked transaction and reads back their new selectors", async () => {
+  const fixture = batchTimeline();
+  const { args, actions, invoke } = fixture;
+  args.items.push({ mediaType: "video", trackId: 7, projectItemId: "neighbor", startTicks: time(3).ticks, endTicks: time(5).ticks });
+  const result = await invoke("editTrackItems", { ...args, moveBySeconds: 1 });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(fixture.transactions, 1);
+  assert.deepEqual(actions, [["video", "neighbor", "move", 1], ["video", "target", "move", 1], ["audio", "target", "move", 1]]);
+  assert.equal(result.result.editedCount, 3);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.result.items)), [
+    { mediaType: "video", trackId: 7, projectItemId: "target", startTicks: time(1).ticks, endTicks: time(4).ticks, inTicks: time(1).ticks, outTicks: time(4).ticks },
+    { mediaType: "audio", trackId: 7, projectItemId: "target", startTicks: time(1).ticks, endTicks: time(4).ticks, inTicks: time(0).ticks, outTicks: time(3).ticks },
+    { mediaType: "video", trackId: 7, projectItemId: "neighbor", startTicks: time(4).ticks, endTicks: time(6).ticks, inTicks: time(1).ticks, outTicks: time(3).ticks }
+  ]);
+  const replay = await invoke("editTrackItems", { ...args, moveBySeconds: 1 });
+  assert.equal(replay.ok, false);
+  assert.match(replay.error, /resolved to 0 clips/);
+  assert.equal(fixture.transactions, 1);
+});
+
+test("batch trim uses the same edge offsets while preserving each clip's source mapping", async () => {
+  const fixture = batchTimeline();
+  const result = await fixture.invoke("editTrackItems", { ...fixture.args, trimStartBySeconds: 0.5, trimEndBySeconds: 1 });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(fixture.transactions, 1);
+  assert.deepEqual(fixture.actions, [["video", "target", "head", 0.5], ["video", "target", "tail", 2],
+    ["audio", "target", "head", 0.5], ["audio", "target", "tail", 2]]);
+  const [video, audio] = result.result.items;
+  assert.equal(video.inTicks, time(1.5).ticks);
+  assert.equal(video.outTicks, time(3).ticks);
+  assert.equal(audio.inTicks, time(0.5).ticks);
+  assert.equal(audio.outTicks, time(2).ticks);
+  const replay = await fixture.invoke("editTrackItems", { ...fixture.args, items: result.result.items, trimEndBySeconds: 0.5 });
+  assert.equal(replay.ok, true, replay.error);
+  const stale = await fixture.invoke("editTrackItems", { ...fixture.args, items: result.result.items, trimEndBySeconds: 0.5 });
+  assert.equal(stale.ok, false);
+  assert.match(stale.error, /selected clip end changed/);
+  assert.equal(fixture.transactions, 2);
+});
+
+test("batch editing rejects invalid ranges, missing A/V candidates, and unsafe selectors before committing", async () => {
+  const fixture = batchTimeline();
+  const { args, invoke } = fixture;
+  for (const [changes, error] of [
+    [{ items: [args.items[0]], trimEndBySeconds: 1 }, /include overlapping same-source A\/V/],
+    [{ items: [args.items[0], args.items[0]], moveBySeconds: 1 }, /duplicate clip identity/i],
+    [{ items: [{ ...args.items[0], startTicks: "invalid" }], moveBySeconds: 1 }, /from listTimeline/],
+    [{ moveBySeconds: 1 }, /overlap another clip/],
+    [{ moveBySeconds: -1 }, /positive interval/],
+    [{ trimStartBySeconds: 2, trimEndBySeconds: 1 }, /positive interval/],
+    [{ trimStartBySeconds: -1 }, /nonnegative/],
+    [{ trimStartBySeconds: null, trimEndBySeconds: 1 }, /finite number/],
+    [{ moveBySeconds: 1, trimEndBySeconds: 1 }, /either moveBySeconds/],
+    [{ sequenceGuid: undefined, trimEndBySeconds: 1 }, /sequenceGuid is required/]
+  ]) {
+    const result = await invoke("editTrackItems", { ...args, ...changes });
+    assert.equal(result.ok, false);
+    assert.match(result.error, error);
+  }
+  assert.equal(fixture.transactions, 0);
+  assert.deepEqual(fixture.actions, []);
+});
+
+test("batch editing rejects ambiguous clips, locked tracks, and unverified retimed trims", async () => {
+  const fixture = batchTimeline();
+  const { args, invoke, videoItems, audioItems, audioTrack } = fixture;
+  videoItems.push(videoItems[0]);
+  const ambiguous = await invoke("editTrackItems", { ...args, trimEndBySeconds: 1 });
+  assert.match(ambiguous.error, /resolved to 2 clips/);
+  videoItems.pop();
+  audioTrack.locked = true;
+  const locked = await invoke("editTrackItems", { ...args, trimEndBySeconds: 1 });
+  assert.match(locked.error, /target track is locked/);
+  audioTrack.locked = false;
+  audioItems[0].isSpeedReversed = async () => true;
+  const reversed = await invoke("editTrackItems", { ...args, trimEndBySeconds: 1 });
+  assert.match(reversed.error, /forward 1x clips/);
+  fixture.project.lockedAccess = undefined;
+  const noLock = await invoke("editTrackItems", { ...args, trimEndBySeconds: 1 });
+  assert.match(noLock.error, /requires Premiere project lockedAccess/);
+  assert.equal(fixture.transactions, 0);
+  assert.deepEqual(fixture.actions, []);
+});
+
+test("batch edit readback rejects a silent audio no-op and unrelated mutations", async () => {
+  for (const behavior of [{ noOpAudio: true }, { changeUnrelated: true }]) {
+    const fixture = batchTimeline(behavior);
+    const result = await fixture.invoke("editTrackItems", { ...fixture.args, trimEndBySeconds: 1 });
+    assert.equal(result.ok, false);
+    assert.match(result.error, /postcondition.*selected and unrelated A\/V clip timeline and source ranges/i);
+    assert.equal(fixture.transactions, 1);
+  }
 });
 
 test("setting a source range requires native in and out readback", async () => {

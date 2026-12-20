@@ -46,6 +46,7 @@ OPERATION_FIELDS = {
     "insertProjectItem": {"projectItemId": "identity", "timeSeconds": "time"},
     "setProjectItemInOut": {"projectItemId": "identity", "inSeconds": "time", "outSeconds": "time"},
     "editTrackItem": {},
+    "editTrackItems": {"items": "clip_selectors"},
     "duplicateTrackItem": {"timeOffsetSeconds": "time"},
     "removeTrackItems": {},
     "setTrackMute": {"trackIndex": "index", "muted": "bool"},
@@ -67,7 +68,7 @@ OPERATION_FIELDS = {
 }
 PREMIERE_SEQUENCE_MUTATIONS = frozenset({
     "openSequence", "setActiveSequence", "deleteSequence", "closeSequence", "duplicateSequence",
-    "setSequenceQuality", "renameTrack", "insertProjectItem", "editTrackItem", "duplicateTrackItem", "removeTrackItems", "setTrackMute",
+    "setSequenceQuality", "renameTrack", "insertProjectItem", "editTrackItem", "editTrackItems", "duplicateTrackItem", "removeTrackItems", "setTrackMute",
     "setCaptionTrackMute", "renameCaptionTrack", "launchEncoder", "startEncoderBatch",
     "addMarker", "setSequenceRange", "setPlayhead", "addEffect", "setEffectParam", "addVideoTransition",
     "insertMogrt", "exportFrame", "exportSequence", "exportTimelineInterchange",
@@ -102,6 +103,13 @@ FIELD_TYPES = {
     "positive": lambda value: _finite_number(value) and value > 0,
     "text": _text,
     "time": _finite_number,
+    "clip_selectors": lambda value: isinstance(value, list) and bool(value) and all(
+        isinstance(item, dict) and item.get("mediaType") in {"audio", "video"} and
+        type(item.get("trackId")) is int and _text(item.get("projectItemId")) and
+        isinstance(item.get("startTicks"), str) and item["startTicks"].lstrip("-").isdigit() and
+        isinstance(item.get("endTicks"), str) and item["endTicks"].lstrip("-").isdigit()
+        for item in value
+    ),
 }
 
 
@@ -196,6 +204,21 @@ def validate_action(action, location, *, strict=False, depth=0, inherited_checks
                 if not isinstance(selection, dict):
                     _fail(location, "timeline mutation requires an inspected itemSelector")
                 _fields(selection, {"trackId": "identity", "projectItemId": "identity", "startTicks": "text"}, location)
+        if op == "editTrackItems":
+            if not 1 <= len(args["items"]) <= 1000:
+                _fail(location, "editTrackItems requires 1 to 1000 inspected clip identities")
+            moving = "moveBySeconds" in args
+            trimming = "trimStartBySeconds" in args or "trimEndBySeconds" in args
+            if moving == trimming:
+                _fail(location, "editTrackItems requires one move or trim mode")
+            for field in ("moveBySeconds", "trimStartBySeconds", "trimEndBySeconds"):
+                if field in args and not _finite_number(args[field]):
+                    _fail(location, f"{field} must be finite")
+            if moving and args["moveBySeconds"] == 0:
+                _fail(location, "moveBySeconds must be nonzero")
+            if trimming and (args.get("trimStartBySeconds", 0) < 0 or args.get("trimEndBySeconds", 0) < 0 or
+                             args.get("trimStartBySeconds", 0) + args.get("trimEndBySeconds", 0) <= 0):
+                _fail(location, "trim offsets must be nonnegative and remove time")
         if op == "removeTrackItems":
             selections = args.get("items")
             if not isinstance(selections, list) or not selections or len(selections) > 1000:

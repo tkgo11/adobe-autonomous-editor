@@ -4,10 +4,10 @@
   "counts": {
     "baseline_premiere_handler_declarations": 52,
     "baseline_ae_case_declarations": 51,
-    "premiere_handler_declarations": 63,
+    "premiere_handler_declarations": 64,
     "ae_case_declarations": 60,
     "known_gap_groups": 15,
-    "live_observed_native_declarations": 4,
+    "live_observed_native_declarations": 9,
     "live_observed_ame_contracts": 4,
     "offline_runtime_contracts": 9
   },
@@ -1037,6 +1037,76 @@
       ],
       "remaining_limitations": [
         "Host scenario and full operation-specific input/output contracts are pending"
+      ]
+    },
+    {
+      "id": "premiere.uxp.editTrackItems",
+      "version": 1,
+      "application": "Premiere Pro",
+      "category": "editing",
+      "name": "editTrackItems",
+      "introduced_since_baseline": true,
+      "supported_application_versions": {
+        "minimum_host": "25.6.0",
+        "per_operation_certified": []
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "premiere.uxp"
+      ],
+      "permissions": [
+        "local_authorized_adobe_host",
+        "project_access"
+      ],
+      "native_api_references": [
+        "https://developer.adobe.com/premiere-pro/uxp/ppro-reference/"
+      ],
+      "alternative_execution_methods": [
+        "desktop_accessibility",
+        "adobe_scripting_where_available"
+      ],
+      "implementation_references": [
+        "templates/premiere-uxp/index.js#editTrackItems"
+      ],
+      "input_schema": {
+        "envelope_reference": "schemas/execution_plan.schema.json",
+        "known_required_fields": {
+          "items": "clip_selectors"
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "operation_specific_schema_available": false
+      },
+      "preconditions": [
+        "compatible_host",
+        "authorized_target"
+      ],
+      "expected_state_changes": [
+        "Verify operation-specific effects of editTrackItems in native state"
+      ],
+      "verification_strategy": "Independent state readback or artifact assertions",
+      "recovery_strategy": "Reconcile native state before any retry",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_BUT_HOST_PENDING",
+      "verification_status": "NOT_RUN",
+      "evidence": [
+        "Source declaration in templates/premiere-uxp/index.js"
+      ],
+      "remaining_limitations": [
+        "Host scenario and full operation-specific input/output contracts are pending"
+      ],
+      "host_observations": [
+        {
+          "platform": "Windows",
+          "host_build": "27.0.1",
+          "scenario": "linked_av_move_save_reopen",
+          "result": "PASS_SCOPED",
+          "evidence": "docs/audit/windows-production-verification.md"
+        }
       ]
     },
     {
@@ -3813,6 +3883,15 @@
       ],
       "remaining_limitations": [
         "Host scenario and full operation-specific input/output contracts are pending"
+      ],
+      "host_observations": [
+        {
+          "platform": "Windows",
+          "host_build": "27.0.1x10",
+          "scenario": "after_effects_27_safe_mode_native_scenarios",
+          "result": "PASS_SCOPED",
+          "evidence": "docs/audit/windows-production-verification.md"
+        }
       ]
     },
     {
@@ -4045,6 +4124,15 @@
       ],
       "remaining_limitations": [
         "Host scenario and full operation-specific input/output contracts are pending"
+      ],
+      "host_observations": [
+        {
+          "platform": "Windows",
+          "host_build": "27.0.1x10",
+          "scenario": "after_effects_27_safe_mode_native_scenarios",
+          "result": "PASS_SCOPED",
+          "evidence": "docs/audit/windows-production-verification.md"
+        }
       ]
     },
     {
@@ -5092,9 +5180,9 @@
         {
           "platform": "Windows",
           "host_build": "27.0.1x10",
-          "scenario": "gaussian_blur_property_tree_and_reopen",
-          "result": "PASS",
-          "evidence": "tests/host_ae.py"
+          "scenario": "after_effects_27_safe_mode_native_scenarios",
+          "result": "PASS_SCOPED",
+          "evidence": "docs/audit/windows-production-verification.md"
         }
       ]
     },
@@ -6213,6 +6301,15 @@
       ],
       "remaining_limitations": [
         "Host scenario and full operation-specific input/output contracts are pending"
+      ],
+      "host_observations": [
+        {
+          "platform": "Windows",
+          "host_build": "27.0.1x10",
+          "scenario": "after_effects_27_safe_mode_native_scenarios",
+          "result": "PASS_SCOPED",
+          "evidence": "docs/audit/windows-production-verification.md"
+        }
       ]
     },
     {
@@ -6561,6 +6658,15 @@
       ],
       "remaining_limitations": [
         "Host scenario and full operation-specific input/output contracts are pending"
+      ],
+      "host_observations": [
+        {
+          "platform": "Windows",
+          "host_build": "27.0.1x10",
+          "scenario": "after_effects_27_safe_mode_native_scenarios",
+          "result": "PASS_SCOPED",
+          "evidence": "docs/audit/windows-production-verification.md"
+        }
       ]
     },
     {

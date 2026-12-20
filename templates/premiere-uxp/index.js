@@ -131,15 +131,20 @@ function transact(project, actionOrActions, label) {
   else execute();
 }
 
+function validateItemSelector(selector) {
+  const { trackId, projectItemId, startTicks } = selector || {};
+  if (!Number.isInteger(trackId) || typeof projectItemId !== "string" || !projectItemId || typeof startTicks !== "string" || !/^-?\d+$/.test(startTicks)) {
+    throw new Error("itemSelector requires trackId, projectItemId and startTicks from listTimeline");
+  }
+}
+
 async function timelineItem(sequence, args) {
   const { mediaType = "video", trackIndex = 0, itemIndex = 0, itemSelector } = args;
   if (!["video", "audio"].includes(mediaType)) throw new Error(`Unsupported clip media type: ${mediaType}`);
   const getTrack = mediaType === "audio" ? i => sequence.getAudioTrack(i) : i => sequence.getVideoTrack(i);
   if (itemSelector !== undefined) {
-    const { trackId, projectItemId, startTicks } = itemSelector || {};
-    if (!Number.isInteger(trackId) || typeof projectItemId !== "string" || !projectItemId || typeof startTicks !== "string" || !/^-?\d+$/.test(startTicks)) {
-      throw new Error("itemSelector requires trackId, projectItemId and startTicks from listTimeline");
-    }
+    validateItemSelector(itemSelector);
+    const { trackId, projectItemId, startTicks } = itemSelector;
     const count = mediaType === "audio" ? await sequence.getAudioTrackCount() : await sequence.getVideoTrackCount();
     const matches = [];
     for (let trackIndex = 0; trackIndex < count; trackIndex++) {
@@ -367,7 +372,7 @@ function describeMarker(marker) {
     start: timeSnapshot(marker.getStart()), duration: timeSnapshot(marker.getDuration()) };
 }
 
-async function timelineRanges(sequence) {
+async function timelineRanges(sequence, captureTrackItem) {
   const result = [];
   for (const mediaType of ["video", "audio"]) {
     const count = mediaType === "video" ? await sequence.getVideoTrackCount() : await sequence.getAudioTrackCount();
@@ -375,11 +380,13 @@ async function timelineRanges(sequence) {
       const track = mediaType === "video" ? await sequence.getVideoTrack(index) : await sequence.getAudioTrack(index);
       for (const item of track.getTrackItems(ppro.Constants.TrackItemType.CLIP, false)) {
         const source = await item.getProjectItem();
-        result.push({
+        const range = {
           mediaType, trackId: track.id, projectItemId: source ? await itemId(source) : null,
           startTicks: (await item.getStartTime()).ticks, endTicks: (await item.getEndTime()).ticks,
           inTicks: (await item.getInPoint()).ticks, outTicks: (await item.getOutPoint()).ticks
-        });
+        };
+        if (captureTrackItem) captureTrackItem(range, track, item);
+        result.push(range);
       }
     }
   }
@@ -394,12 +401,62 @@ function timesOverlap(leftStart, leftEnd, rightStart, rightEnd) {
   return BigInt(leftStart) < BigInt(rightEnd) && BigInt(leftEnd) > BigInt(rightStart);
 }
 
+function synchronizedCandidate(clip, other) {
+  return clip.mediaType !== other.mediaType && clip.projectItemId === other.projectItemId &&
+    timesOverlap(clip.startTicks, clip.endTicks, other.startTicks, other.endTicks);
+}
+
 function assertClipRange(item, otherClips, start, end) {
   if (BigInt(start) < 0n || BigInt(end) <= BigInt(start)) throw new Error("Clip must occupy a positive interval");
   if (otherClips.some(clip => clip.mediaType === item.mediaType && clip.trackId === item.trackId &&
       timesOverlap(start, end, clip.startTicks, clip.endTicks))) {
     throw new Error("Clip edit would overlap another clip on the target track");
   }
+}
+
+function batchTrackItemEdit(args) {
+  const moving = args.moveBySeconds !== undefined;
+  const trimming = args.trimStartBySeconds !== undefined || args.trimEndBySeconds !== undefined;
+  if (moving === trimming) throw new Error("Request either moveBySeconds or trimStartBySeconds/trimEndBySeconds");
+  if (moving) {
+    const time = tick(args.moveBySeconds);
+    const move = BigInt(time.ticks);
+    if (move === 0n) throw new Error("moveBySeconds must move clips by at least one tick");
+    const shifted = ticks => String(BigInt(ticks) + move);
+    return {
+      range: clip => ({ ...clip, startTicks: shifted(clip.startTicks), endTicks: shifted(clip.endTicks) }),
+      actions: item => [item.createMoveAction(time)],
+      // Move the leading clip first to avoid transient collisions on a shared track.
+      order: (a, b) => {
+        const distance = BigInt(a.original.startTicks) - BigInt(b.original.startTicks);
+        if (distance === 0n) return 0;
+        return (distance > 0n) === (move > 0n) ? -1 : 1;
+      }
+    };
+  }
+  const { trimStartBySeconds = 0, trimEndBySeconds = 0 } = args;
+  const head = BigInt(tick(trimStartBySeconds).ticks);
+  const tail = BigInt(tick(trimEndBySeconds).ticks);
+  if (trimStartBySeconds < 0 || trimEndBySeconds < 0 || (head === 0n && tail === 0n)) {
+    throw new Error("Trim offsets must be nonnegative and remove at least one tick");
+  }
+  return {
+    async range(clip, item) {
+      const start = BigInt(clip.startTicks), end = BigInt(clip.endTicks);
+      const sourceIn = BigInt(clip.inTicks), sourceOut = BigInt(clip.outTicks);
+      if (await item.getSpeed() !== 1 || await item.isSpeedReversed() || end - start !== sourceOut - sourceIn) {
+        throw new Error("Batch trimming requires forward 1x clips with matching source and timeline durations");
+      }
+      return { ...clip, startTicks: String(start + head), endTicks: String(end - tail),
+        inTicks: String(sourceIn + head), outTicks: String(sourceOut - tail) };
+    },
+    actions(item, result) {
+      const actions = [];
+      if (head) actions.push(item.createSetStartAction(ppro.TickTime.createWithTicks(result.startTicks)));
+      if (tail) actions.push(item.createSetEndAction(ppro.TickTime.createWithTicks(result.endTicks)));
+      return actions;
+    }
+  };
 }
 
 function timelineAfterRemoval(before, selected, ripple) {
@@ -919,9 +976,7 @@ const handlers = {
       const key = selectionKey(originalRange);
       verify(snapshots.filter(clip => selectionKey(clip) === key).length === 1, "stable clip range before editing");
       preservedRanges = snapshots.filter(clip => selectionKey(clip) !== key);
-      if (preservedRanges.some(clip => clip.mediaType !== originalRange.mediaType &&
-          clip.projectItemId === originalRange.projectItemId &&
-          timesOverlap(originalRange.startTicks, originalRange.endTicks, clip.startTicks, clip.endTicks))) {
+      if (preservedRanges.some(clip => synchronizedCandidate(originalRange, clip))) {
         throw new Error("A synchronized A/V candidate requires a verified linked edit");
       }
       assertClipRange(originalRange, preservedRanges, expected.start ?? originalRange.startTicks, expected.end ?? originalRange.endTicks);
@@ -944,6 +999,56 @@ const handlers = {
     if (args.disabled !== undefined) verify(actual.disabled === args.disabled, "clip disabled state");
     if (args.name !== undefined) verify(actual.name === args.name, "clip name");
     return actual;
+  },
+
+  async editTrackItems(args) {
+    const p = await activeProject(args); const s = await sequenceByGuid(p, args.sequenceGuid);
+    if (typeof p.lockedAccess !== "function" || typeof p.executeTransaction !== "function") {
+      throw new Error("Batch clip editing requires Premiere project lockedAccess and executeTransaction");
+    }
+    if (!Array.isArray(args.items) || !args.items.length || args.items.length > 1000) {
+      throw new Error("Batch clip editing requires between 1 and 1000 explicit clip identities from listTimeline");
+    }
+    const edit = batchTrackItemEdit(args);
+    const selected = new Map();
+    for (const selector of args.items) {
+      if (!selector || !["video", "audio"].includes(selector.mediaType)) throw new Error("Each clip identity must specify its media type");
+      validateItemSelector(selector);
+      if (typeof selector.endTicks !== "string" || !/^-?\d+$/.test(selector.endTicks)) {
+        throw new Error("Each batch clip identity requires endTicks from listTimeline times.end.ticks");
+      }
+      const key = selectionKey(selector);
+      if (selected.has(key)) throw new Error("Duplicate clip identity in batch edit");
+      selected.set(key, { endTicks: selector.endTicks, matches: [] });
+    }
+    const before = await timelineRanges(s, (original, track, item) => {
+      const target = selected.get(selectionKey(original));
+      if (target) target.matches.push({ original, track, item });
+    });
+    const unrelated = before.filter(clip => !selected.has(selectionKey(clip)));
+    const expected = [...unrelated];
+    const changes = [];
+    for (const { endTicks, matches } of selected.values()) {
+      if (matches.length !== 1) throw new Error(`itemSelector resolved to ${matches.length} clips; refresh listTimeline`);
+      const [{ original, track, item }] = matches;
+      if (original.endTicks !== endTicks) throw new Error("The selected clip end changed; refresh listTimeline");
+      if (unrelated.some(clip => synchronizedCandidate(original, clip))) {
+        throw new Error("Batch edit must include overlapping same-source A/V candidates from listTimeline");
+      }
+      const result = await edit.range(original, item);
+      assertClipRange(result, expected, result.startTicks, result.endTicks);
+      expected.push(result);
+      changes.push({ track, item, original, result });
+    }
+    const actionOrder = edit.order ? [...changes].sort(edit.order) : changes;
+    transact(p, () => {
+      if (actionOrder.some(({ track }) => track.locked === true)) throw new Error("Batch clip edit target track is locked");
+      return actionOrder.flatMap(({ item, result }) => edit.actions(item, result));
+    }, "Edit selected track items");
+    const actual = await timelineRanges(s);
+    verify(sameTimelineRanges(expected, actual), "selected and unrelated A/V clip timeline and source ranges");
+    const actualByKey = new Map(actual.map(clip => [selectionKey(clip), clip]));
+    return { editedCount: changes.length, items: changes.map(({ result }) => actualByKey.get(selectionKey(result))) };
   },
 
   async duplicateTrackItem(args) {
@@ -1249,7 +1354,7 @@ const projectMutations = new Set([
 const sequenceMutations = new Set([
   "openSequence", "setActiveSequence", "deleteSequence", "closeSequence", "setSequenceQuality", "renameTrack", "duplicateSequence",
   "setCaptionTrackMute", "renameCaptionTrack",
-  "insertProjectItem", "editTrackItem", "duplicateTrackItem", "removeTrackItems", "setTrackMute", "addMarker", "setSequenceRange", "setPlayhead", "addEffect",
+  "insertProjectItem", "editTrackItem", "editTrackItems", "duplicateTrackItem", "removeTrackItems", "setTrackMute", "addMarker", "setSequenceRange", "setPlayhead", "addEffect",
   "setEffectParam", "addVideoTransition", "insertMogrt", "exportFrame", "exportSequence", "exportTimelineInterchange",
   "launchEncoder", "startEncoderBatch"
 ]);
