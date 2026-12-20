@@ -897,7 +897,11 @@ const handlers = {
   async insertProjectItem(args) {
     const p = await activeProject(args); const s = await sequenceByGuid(p, args.sequenceGuid);
     const pi = await findProjectItem(p, args.projectItemId);
-    const at = tick(args.timeSeconds);
+    if (args.timeTicks !== undefined && (typeof args.timeTicks !== "string" || !/^\d+$/.test(args.timeTicks))) {
+      throw new Error("timeTicks must be a nonnegative integer string from native timeline readback");
+    }
+    if (args.timeTicks !== undefined && args.timeSeconds !== undefined) throw new Error("Supply one insertion time representation");
+    const at = args.timeTicks === undefined ? tick(args.timeSeconds) : ppro.TickTime.createWithTicks(args.timeTicks);
     const { videoTrackIndex = 0, audioTrackIndex = 0 } = args;
     if (![videoTrackIndex, audioTrackIndex].every(index => Number.isInteger(index) && index >= 0)) throw new Error("Target track indexes must be nonnegative integers");
     if (args.mode !== undefined && !["overwrite", "insert"].includes(args.mode)) throw new Error("Unknown clip insertion mode");
@@ -1185,12 +1189,13 @@ const handlers = {
     const chain = await item.getComponentChain(); let component;
     if ((args.mediaType || "video") === "audio") component = await ppro.AudioFilterFactory.createComponentByDisplayName(args.displayName, item);
     else component = await ppro.VideoFilterFactory.createComponent(args.matchName);
-    const matchName = component && await component.getMatchName();
-    if (!matchName) throw new Error("Premiere did not create the requested effect");
+    if (!component) throw new Error("Premiere did not create the requested effect");
+    const matchName = (args.mediaType || "video") === "audio" ? null : args.matchName;
     const count = chain.getComponentCount();
     transact(p, () => chain.createAppendComponentAction(component), "Add effect");
     const components = await componentSnapshot(await item.getComponentChain());
-    verify(components.length === count + 1 && components[count].matchName === matchName, "new effect at the end of the component chain");
+    verify(components.length === count + 1 && (matchName ? components[count].matchName === matchName :
+      components[count].displayName === args.displayName), "new effect at the end of the component chain");
     return { ok: true, components };
   },
 
@@ -1205,6 +1210,34 @@ const handlers = {
     if (!component || (args.componentMatchName && await component.getMatchName() !== args.componentMatchName)) throw new Error("Effect component changed; refresh getComponents");
     const param = component.getParam(args.paramIndex);
     if (!param || (args.paramDisplayName && param.displayName !== args.paramDisplayName)) throw new Error("Effect parameter changed; refresh getComponents");
+    for (const field of ["timeVarying", "addKeyframe", "removeKeyframe"]) {
+      if (args[field] !== undefined && typeof args[field] !== "boolean") throw new Error(`${field} must be a boolean`);
+    }
+    if (args.interpolation !== undefined && (args.value !== undefined || args.timeVarying !== undefined)) {
+      throw new Error("Interpolation edits require a separate value or animation-state operation");
+    }
+    if (args.removeKeyframe === true && args.timeVarying !== undefined) throw new Error("Remove the keyframe separately from changing animation state");
+    if (args.interpolation !== undefined && args.addKeyframe) throw new Error("Set interpolation after adding the keyframe");
+    if (args.removeKeyframe === true || args.interpolation !== undefined && !args.addKeyframe) {
+      if (args.removeKeyframe === true && (args.interpolation !== undefined || args.value !== undefined || args.addKeyframe)) {
+        throw new Error("Keyframe removal cannot be combined with value or interpolation edits");
+      }
+      const position = tick(args.timeSeconds);
+      const before = [...param.getKeyframeListAsTickTimes()];
+      if (!before.some(time => time.ticks === position.ticks)) throw new Error("No keyframe at the requested native time");
+      if (args.removeKeyframe === true) {
+        transact(p, () => param.createRemoveKeyframeAction(position, true), "Remove effect keyframe");
+        const after = param.getKeyframeListAsTickTimes();
+        verify(after.length === before.length - 1 && !after.some(time => time.ticks === position.ticks), "effect keyframe removal");
+        return { ok: true, removed: timeSnapshot(position) };
+      }
+      const mode = ppro.Constants.InterpolationMode?.[args.interpolation];
+      if (!["LINEAR", "HOLD", "BEZIER"].includes(args.interpolation) || mode === undefined) throw new Error("Unsupported interpolation mode");
+      transact(p, () => param.createSetInterpolationAtKeyframeAction(position, mode, true), "Set effect keyframe interpolation");
+      const actual = await param.getKeyframePtr(position).getTemporalInterpolationMode();
+      verify(actual === mode, "effect keyframe interpolation");
+      return { ok: true, position: timeSnapshot(position), interpolation: actual };
+    }
     if (args.timeVarying !== undefined && typeof args.timeVarying !== "boolean") throw new Error("timeVarying must be a boolean");
     if (args.addKeyframe !== undefined && typeof args.addKeyframe !== "boolean") throw new Error("addKeyframe must be a boolean");
     if (args.timeSeconds !== undefined && !args.addKeyframe) throw new Error("timeSeconds requires addKeyframe:true");

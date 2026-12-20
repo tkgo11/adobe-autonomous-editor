@@ -108,12 +108,13 @@ async def verify_premiere(args, work, report):
         {"mediaType": "audio", **audio[0]["itemSelector"], "endTicks": audio[0]["times"]["end"]["ticks"]},
     ]
     moved = await rpc("editTrackItems", **target, items=linked_items, moveBySeconds=0.5)
-    require(len(moved["items"]) == 2 and all(abs(item["start"] - 0.5) < 1e-6 for item in moved["items"]),
+    require(len(moved["items"]) == 2 and all(item["startTicks"] == "127008000000" for item in moved["items"]),
             "Linked A/V batch move did not produce the requested native ranges")
     timeline = await rpc("listTimeline", **target)
     video, audio = timeline["videoTracks"][0]["items"], timeline["audioTracks"][0]["items"]
     require(video[0]["times"]["start"]["ticks"] == audio[0]["times"]["start"]["ticks"],
             "Linked A/V batch move produced different start ticks")
+    require(video[0]["start"] == audio[0]["start"] == 0.5, "Linked A/V start time differs from the requested offset")
     track_clip = {"itemSelector": video[0]["itemSelector"]}
     renamed = await rpc("editTrackItem", **target, **track_clip, name="합성 시험")
     require(renamed["name"] == "합성 시험", "Korean clip name failed read-back")
@@ -164,6 +165,9 @@ async def verify_premiere(args, work, report):
     require(reopened_timeline["videoTracks"][0]["items"][0]["times"]["start"]["ticks"] ==
             reopened_timeline["audioTracks"][0]["items"][0]["times"]["start"]["ticks"],
             "Linked A/V batch move did not survive native project reopen")
+    require(reopened_timeline["videoTracks"][0]["items"][0]["start"] ==
+            reopened_timeline["audioTracks"][0]["items"][0]["start"] == 0.5,
+            "Reopened linked clips lost the requested half-second offset")
     await rpc("closeProject", projectGuid=reopened["guid"], expectedPath=str(copy))
 
 

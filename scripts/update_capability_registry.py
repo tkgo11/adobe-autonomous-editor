@@ -15,7 +15,13 @@ OUTPUT = ROOT / "docs/audit/capability-registry.json"
 PREMIERE = "templates/premiere-uxp/index.js"
 AFTER_EFFECTS = "runtime/ae_rpc.py"
 WINDOWS_AE_CATALOG_EVIDENCE = {"projectInfo", "listEffects", "listFonts"}
-WINDOWS_PREMIERE_LINKED_EDIT_EVIDENCE = {"editTrackItems"}
+WINDOWS_PREMIERE_SCENARIOS = {
+    "editTrackItems": "paired_av_move_inward_trim_save_reopen",
+    "removeTrackItems": "paired_av_ripple_removal_save_reopen",
+    "addEffect": "gaussian_blur_attach_animate_render_reopen",
+    "getComponents": "gaussian_blur_parameter_keyframe_readback",
+    "setEffectParam": "gaussian_blur_animation_hold_removal_render_reopen",
+}
 sys.path.insert(0, str(ROOT / "runtime"))
 from operation_contracts import AFTER_EFFECTS_FIELDS, OPERATION_FIELDS, PREMIERE_READS
 
@@ -81,9 +87,9 @@ def host_entries(application, surface, path, parse, field_contracts, read_operat
             "evidence": [f"Source declaration in {path}"],
             "remaining_limitations": ["Host scenario and full operation-specific input/output contracts are pending"],
         })
-        if surface == "premiere.uxp" and operation in WINDOWS_PREMIERE_LINKED_EDIT_EVIDENCE:
+        if surface == "premiere.uxp" and operation in WINDOWS_PREMIERE_SCENARIOS:
             caps[-1]["host_observations"] = [{"platform": "Windows", "host_build": "27.0.1",
-                                              "scenario": "linked_av_move_save_reopen", "result": "PASS_SCOPED",
+                                              "scenario": WINDOWS_PREMIERE_SCENARIOS[operation], "result": "PASS_SCOPED",
                                               "evidence": "docs/audit/windows-production-verification.md"}]
         if surface == "after-effects.extendscript" and operation in WINDOWS_AE_CATALOG_EVIDENCE:
             caps[-1]["host_observations"] = [{"platform": "Windows", "host_build": "27.0.1x10",

@@ -115,9 +115,16 @@ JS_RUNTIME = r'''
         names.push({name:effect.name,matchName:effect.matchName,enabled:effect.enabled});
       }
       var src=l.source;
+      var audioGain=null;
+      if(typeof l.audioEnabled==="boolean"&&l.property){
+        try{
+          var nativeAudioGain=l.property("ADBE Audio Group").property("ADBE Audio Levels").value;
+          audioGain=[nativeAudioGain[1],nativeAudioGain[0]];
+        }catch(ignore){}
+      }
       layers.push({id:l.id,index:i,name:l.name,inPoint:l.inPoint,outPoint:l.outPoint,startTime:l.startTime,
         enabled:l.enabled,videoEnabled:l.enabled,
-        audioEnabled:typeof l.audioEnabled==="boolean"?l.audioEnabled:null,
+        audioEnabled:typeof l.audioEnabled==="boolean"?l.audioEnabled:null,audioGainDb:audioGain,
         threeDLayer:typeof l.threeDLayer==="boolean"?l.threeDLayer:null,
         parentId:l.parent?l.parent.id:null,effects:names,
         sourceId:src?src.id:null,sourcePath:src&&src.file?src.file.fsName:null});

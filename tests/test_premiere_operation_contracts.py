@@ -113,6 +113,10 @@ class PremiereBatchClipContractTests(unittest.TestCase):
             broken = {**base, "args": {**base["args"], **changes}}
             with self.subTest(changes=changes), self.assertRaises(SystemExit):
                 validate_action(broken, "invalid batch edit", strict=True)
+        broken_ticks = {**base, "args": {**base["args"], "items": [
+            {"mediaType": "video", "trackId": 1, "projectItemId": "clip", "startTicks": "--1", "endTicks": "10"}]}}
+        with self.assertRaises(SystemExit):
+            validate_action(broken_ticks, "invalid tick string", strict=True)
 
 
 if __name__ == "__main__":

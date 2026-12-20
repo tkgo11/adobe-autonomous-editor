@@ -7,7 +7,7 @@
     "premiere_handler_declarations": 64,
     "ae_case_declarations": 60,
     "known_gap_groups": 15,
-    "live_observed_native_declarations": 9,
+    "live_observed_native_declarations": 13,
     "live_observed_ame_contracts": 4,
     "offline_runtime_contracts": 9
   },
@@ -71,6 +71,15 @@
       ],
       "remaining_limitations": [
         "Host scenario and full operation-specific input/output contracts are pending"
+      ],
+      "host_observations": [
+        {
+          "platform": "Windows",
+          "host_build": "27.0.1",
+          "scenario": "gaussian_blur_attach_animate_render_reopen",
+          "result": "PASS_SCOPED",
+          "evidence": "docs/audit/windows-production-verification.md"
+        }
       ]
     },
     {
@@ -1103,7 +1112,7 @@
         {
           "platform": "Windows",
           "host_build": "27.0.1",
-          "scenario": "linked_av_move_save_reopen",
+          "scenario": "paired_av_move_inward_trim_save_reopen",
           "result": "PASS_SCOPED",
           "evidence": "docs/audit/windows-production-verification.md"
         }
@@ -1461,6 +1470,15 @@
       ],
       "remaining_limitations": [
         "Host scenario and full operation-specific input/output contracts are pending"
+      ],
+      "host_observations": [
+        {
+          "platform": "Windows",
+          "host_build": "27.0.1",
+          "scenario": "gaussian_blur_parameter_keyframe_readback",
+          "result": "PASS_SCOPED",
+          "evidence": "docs/audit/windows-production-verification.md"
+        }
       ]
     },
     {
@@ -1853,8 +1871,7 @@
       "input_schema": {
         "envelope_reference": "schemas/execution_plan.schema.json",
         "known_required_fields": {
-          "projectItemId": "identity",
-          "timeSeconds": "time"
+          "projectItemId": "identity"
         }
       },
       "output_schema": {
@@ -2795,6 +2812,15 @@
       ],
       "remaining_limitations": [
         "Host scenario and full operation-specific input/output contracts are pending"
+      ],
+      "host_observations": [
+        {
+          "platform": "Windows",
+          "host_build": "27.0.1",
+          "scenario": "paired_av_ripple_removal_save_reopen",
+          "result": "PASS_SCOPED",
+          "evidence": "docs/audit/windows-production-verification.md"
+        }
       ]
     },
     {
@@ -3284,6 +3310,15 @@
       ],
       "remaining_limitations": [
         "Host scenario and full operation-specific input/output contracts are pending"
+      ],
+      "host_observations": [
+        {
+          "platform": "Windows",
+          "host_build": "27.0.1",
+          "scenario": "gaussian_blur_animation_hold_removal_render_reopen",
+          "result": "PASS_SCOPED",
+          "evidence": "docs/audit/windows-production-verification.md"
+        }
       ]
     },
     {

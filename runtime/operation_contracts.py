@@ -43,7 +43,7 @@ OPERATION_FIELDS = {
     "createSequenceFromMedia": {"name": "text", "projectItemIds": "identities"},
     "setSequenceQuality": {},
     "renameTrack": {"trackIndex": "index", "name": "text"},
-    "insertProjectItem": {"projectItemId": "identity", "timeSeconds": "time"},
+    "insertProjectItem": {"projectItemId": "identity"},
     "setProjectItemInOut": {"projectItemId": "identity", "inSeconds": "time", "outSeconds": "time"},
     "editTrackItem": {},
     "editTrackItems": {"items": "clip_selectors"},
@@ -106,8 +106,8 @@ FIELD_TYPES = {
     "clip_selectors": lambda value: isinstance(value, list) and bool(value) and all(
         isinstance(item, dict) and item.get("mediaType") in {"audio", "video"} and
         type(item.get("trackId")) is int and _text(item.get("projectItemId")) and
-        isinstance(item.get("startTicks"), str) and item["startTicks"].lstrip("-").isdigit() and
-        isinstance(item.get("endTicks"), str) and item["endTicks"].lstrip("-").isdigit()
+        isinstance(item.get("startTicks"), str) and re.fullmatch(r"-?\d+", item["startTicks"]) is not None and
+        isinstance(item.get("endTicks"), str) and re.fullmatch(r"-?\d+", item["endTicks"]) is not None
         for item in value
     ),
 }
@@ -219,6 +219,13 @@ def validate_action(action, location, *, strict=False, depth=0, inherited_checks
             if trimming and (args.get("trimStartBySeconds", 0) < 0 or args.get("trimEndBySeconds", 0) < 0 or
                              args.get("trimStartBySeconds", 0) + args.get("trimEndBySeconds", 0) <= 0):
                 _fail(location, "trim offsets must be nonnegative and remove time")
+        if op == "insertProjectItem":
+            if ("timeTicks" in args) == ("timeSeconds" in args):
+                _fail(location, "insertProjectItem requires exactly one of timeSeconds or timeTicks")
+            if "timeTicks" in args and (not isinstance(args["timeTicks"], str) or re.fullmatch(r"\d+", args["timeTicks"]) is None):
+                _fail(location, "timeTicks must be a nonnegative integer string")
+            if "timeSeconds" in args and not _finite_number(args["timeSeconds"]):
+                _fail(location, "timeSeconds must be finite")
         if op == "removeTrackItems":
             selections = args.get("items")
             if not isinstance(selections, list) or not selections or len(selections) > 1000:
@@ -236,8 +243,21 @@ def validate_action(action, location, *, strict=False, depth=0, inherited_checks
         if op == "addEffect":
             identifier = "displayName" if args.get("mediaType") == "audio" else "matchName"
             _fields(args, {identifier: "text"}, location)
-        if op == "setEffectParam" and "value" not in args:
+        if op == "setEffectParam" and "value" not in args and args.get("removeKeyframe") is not True and "interpolation" not in args:
             _fail(location, "effect parameter value is required")
+        if op == "setEffectParam":
+            for field in ("removeKeyframe", "addKeyframe", "timeVarying"):
+                if field in args and type(args[field]) is not bool:
+                    _fail(location, f"{field} must be boolean")
+            if args.get("removeKeyframe") is True and any(field in args for field in ("value", "interpolation", "timeVarying")):
+                _fail(location, "Keyframe removal requires a separate value, interpolation or animation-state operation")
+            if "interpolation" in args and (args.get("addKeyframe") or any(field in args for field in ("value", "timeVarying"))):
+                _fail(location, "Interpolation requires an existing keyframe and a separate operation")
+            if args.get("removeKeyframe") is True or "interpolation" in args:
+                if not _finite_number(args.get("timeSeconds")):
+                    _fail(location, "Keyframe editing requires finite timeSeconds")
+                if "interpolation" in args and args["interpolation"] not in {"LINEAR", "HOLD", "BEZIER"}:
+                    _fail(location, "Unsupported interpolation")
         if op == "exportTimelineInterchange" and args.get("format") not in ("otio", "fcpxml", "aaf"):
             _fail(location, "unknown interchange format")
         if "mediaType" in args and args["mediaType"] not in ("video", "audio", "caption"):

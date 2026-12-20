@@ -317,6 +317,24 @@ test("insert requires a new clip on the target tracks instead of an existing mat
   assert.match(result.error, /postcondition/i);
 });
 
+test("insert preserves explicit native tick positions and rejects ambiguous time arguments", async () => {
+  const clips = [];
+  const track = { id: 7, getTrackItems: () => clips };
+  const project = sequenceWith({getVideoTrack:async()=>track,getVideoTrackCount:async()=>1,
+    getAudioTrack:async()=>null,getAudioTrackCount:async()=>0});
+  project.getRootItem = async () => ({getItems:async()=>[mediaItem()]});
+  const ticks = '1133493480000';
+  const invoke = loadBridge({SequenceEditor:{getEditor:()=>({createInsertProjectItemAction:(source,at)=>{
+    assert.equal(at.ticks,ticks);
+    return ()=>clips.push(clipAt('source-a',0,{getStartTime:async()=>at}));
+  }})}},project);
+  const result=await invoke('insertProjectItem',{projectGuid,sequenceGuid,projectItemId:'source-a',timeTicks:ticks});
+  assert.equal(result.ok,true,result.error);
+  const ambiguous=await invoke('insertProjectItem',{projectGuid,sequenceGuid,projectItemId:'source-a',timeTicks:ticks,timeSeconds:1});
+  assert.equal(ambiguous.ok,false);
+  assert.match(ambiguous.error,/one insertion time representation/);
+});
+
 test("marker addition verifies its requested properties via the public marker list", async () => {
   const markers = [];
   const project = sequenceWith();
@@ -558,6 +576,42 @@ test("moving an identified clip into an occupied interval is rejected before the
   assert.equal(result.ok, false);
   assert.match(result.error, /overlap/);
   assert.equal(mutated, false);
+});
+
+test("effect factory wrappers are inspected only after attaching to the native chain", async () => {
+  const components=[];
+  const created={filterToken:'native.factory.wrapper'};
+  const chain={getComponentCount:()=>components.length,getComponentAtIndex:i=>components[i],
+    createAppendComponentAction:value=>()=>{
+      assert.equal(value,created);
+      components.push({getMatchName:async()=>"native.effect",getDisplayName:async()=>"Effect",getParamCount:()=>0});
+    }};
+  const item=clipAt('target',0,{getComponentChain:async()=>chain});
+  const invoke=loadBridge({VideoFilterFactory:{createComponent:async()=>created}},timelineWith([item]));
+  const result=await invoke('addEffect',{...clipArguments(),matchName:'native.effect'});
+  assert.equal(result.ok,true,result.error);
+  assert.equal(result.result.components[0].matchName,'native.effect');
+});
+
+test("existing effect keys support verified interpolation edits and removal", async () => {
+  const keys=[time(.25),time(1)];let mode=0;
+  const param={displayName:'Blur',getKeyframeListAsTickTimes:()=>keys,
+    getKeyframePtr:()=>({getTemporalInterpolationMode:async()=>mode}),
+    createSetInterpolationAtKeyframeAction:(position,value)=>()=>{mode=value;},
+    createRemoveKeyframeAction:position=>()=>{keys.splice(keys.findIndex(t=>t.ticks===position.ticks),1);}};
+  const component={getMatchName:async()=>'native.effect',getParam:()=>param};
+  const item=clipAt('target',0,{getComponentChain:async()=>({getComponentAtIndex:()=>component})});
+  const invoke=loadBridge({Constants:{TrackItemType:{CLIP:1},InterpolationMode:{LINEAR:0,HOLD:4,BEZIER:5}}},timelineWith([item]));
+  const args={...clipArguments(),componentIndex:0,paramIndex:0,timeSeconds:.25};
+  const changed=await invoke('setEffectParam',{...args,interpolation:'HOLD'});
+  assert.equal(changed.ok,true,changed.error);
+  assert.equal(changed.result.interpolation,4);
+  const removed=await invoke('setEffectParam',{...args,removeKeyframe:true});
+  assert.equal(removed.ok,true,removed.error);
+  assert.equal(keys.length,1);
+  const stale=await invoke('setEffectParam',{...args,removeKeyframe:true});
+  assert.equal(stale.ok,false);
+  assert.match(stale.error,/No keyframe/);
 });
 
 function batchTimeline({ noOpAudio = false, changeUnrelated = false } = {}) {

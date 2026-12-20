@@ -19,13 +19,14 @@ import psutil
 from ae_rpc import JS_RUNTIME, js_string
 from execution_journal import _process_lock
 from managed_release import sha256_file
-from media_evidence import first_stream, probe_media
+from media_evidence import LOCAL_INPUT, first_stream, probe_media, write_json
 from platform_support import find_adobe_tool
 
 
 # Reuse the ES3 JSON encoder used by the AE dispatcher.
 SERIALIZER = JS_RUNTIME.split("  function esc(s)", 1)[1].split("  function writeResult()", 1)[0]
 SERIALIZER = "function esc(s)" + SERIALIZER
+TICKS_PER_SECOND = 254_016_000_000
 
 SCRIPT = r'''
 (function(){
@@ -36,7 +37,7 @@ function write(path,data){
   if(!file.open("w"))throw new Error("Cannot open AME evidence file");
   try{file.write(stringify(data));}finally{file.close();}
 }
-var finished=false,stopRequested=false,wrapper=null,host=app.getEncoderHost(),frontend=app.getFrontend();
+var finished=false,stopRequested=false,batchStarted=false,wrapper=null,host=null,frontend=null;
 var result={ok:false,executionId:plan.executionId,build:app.buildNumber,events:[]};
 function record(type,event){
   var row={type:type};
@@ -51,38 +52,74 @@ function finish(ok,state,error){
   if(error)result.error=String(error);
   try{result.outputs=wrapper?wrapper.outputFiles:[];result.log=wrapper?wrapper.getLogOutput():null;}catch(ignore){}
   write(resultPath,result);
-  if(plan.closeOnFinish&&typeof app.scheduleTask==="function")app.scheduleTask("app.quit()",500,false);
+  if(state!=="UNKNOWN_OUTCOME"&&plan.closeOnFinish&&typeof app.scheduleTask==="function")app.scheduleTask("app.quit()",500,false);
+}
+function readSourceInfo(){
+  try{
+    var info=host.getSourceInfo(plan.source);
+    if(!info)throw new Error("AME returned no source media info");
+    result.sourceMediaInfo={};
+    var fields=["importer","duration","durationInTicks","audioDuration","frameRate"];
+    for(var i=0;i<fields.length;i++){
+      try{
+        var value=info[fields[i]];
+        if(value!==undefined&&value!==null)result.sourceMediaInfo[fields[i]]=String(value);
+      }catch(ignore){}
+    }
+  }catch(err){result.sourceMediaInfoError=String(err);}
+}
+function applyWorkArea(){
+  if(!plan.workArea)return;
+  var area=plan.workArea;
+  var type=plan.entireSource?0:3; // Entire or Custom
+  var useTicks=typeof wrapper.setWorkAreaInTicks==="function";
+  var method=useTicks?"setWorkAreaInTicks":"setWorkArea";
+  var start=useTicks?plan.workAreaTicks.start:area.start;
+  var end=useTicks?plan.workAreaTicks.end:area.end;
+  result.nativeWorkArea={method:method,type:type,start:start,end:end};
+  var accepted=useTicks?wrapper.setWorkAreaInTicks(type,start,end):wrapper.setWorkArea(type,start,end);
+  result.nativeWorkArea.accepted=accepted===true;
+  if(!result.nativeWorkArea.accepted)throw new Error("AME rejected the work area");
 }
 try{
+  host=app.getEncoderHost();frontend=app.getFrontend();
   if(!host||!frontend)throw new Error("AME native scripting surfaces unavailable");
-  if(host.isBatchRunning())throw new Error("AME batch is already running");
+  var hasBatchStatus=typeof host.getBatchEncoderStatus==="function";
   if(plan.operation==="inspect"){
-    result.batchStatus=host.getBatchEncoderStatus();
+    result.batchStatus=hasBatchStatus?host.getBatchEncoderStatus():null;
     result.dynamicLinkItems=plan.project?frontend.getDLItemsAtRoot(plan.project):[];
     finish(true,"INSPECTED");return;
   }
+  if(host.isBatchRunning()||(hasBatchStatus&&host.getBatchEncoderStatus()!=="stopped")){
+    finish(false,"UNKNOWN_OUTCOME","AME batch is not stopped");return;
+  }
+  if(new File(plan.cancelFile).exists){finish(false,"CANCELLED","Cancellation requested before submission");return;}
   if(new File(plan.output).exists)throw new Error("Output already exists");
   if(plan.operation==="dynamic_link"){
     var ids=frontend.getDLItemsAtRoot(plan.source),found=false;
     for(var i=0;i<ids.length;i++)if(String(ids[i])===plan.itemGuid)found=true;
     if(!found)throw new Error("Dynamic Link target GUID is absent");
     wrapper=frontend.addDLToBatch(plan.source,"",plan.preset,plan.itemGuid,plan.output);
-  }else wrapper=frontend.addFileToBatch(plan.source,"",plan.preset,plan.output);
+  }else{
+    if(typeof host.getSourceInfo==="function")readSourceInfo();
+    wrapper=frontend.addFileToBatch(plan.source,"",plan.preset,plan.output);
+  }
   if(!wrapper)throw new Error("AME rejected job submission");
-  if(plan.workArea&&wrapper.setWorkArea(3,plan.workArea.start,plan.workArea.end)!==true)
-    throw new Error("AME rejected the explicit work area");
+  applyWorkArea();
   wrapper.addEventListener("onEncodeFinished",function(e){
     record("onEncodeFinished",e);
     var file=new File(plan.output);
     if(stopRequested){result.stopEvent=e.result;return;}
-    finish(e.result==="Done!"&&file.exists&&file.length>0,"ENCODE_FINISHED");
+    var ok=e.result==="Done!"&&file.exists&&file.length>0;
+    finish(ok,"ENCODE_FINISHED",ok?null:"AME did not report a completed encode with a nonempty output");
   });
   wrapper.addEventListener("onEncodeProgress",function(e){
     if(!result.progressRecorded){result.progressRecorded=true;record("onEncodeProgress",e);}
   });
   record("submitted",{});
-  host.runBatch();
+  if(new File(plan.cancelFile).exists){finish(false,"CANCELLED","Cancellation requested before batch start");return;}
   var start=new Date().getTime();
+  batchStarted=true;host.runBatch();
   while(!finished){
     app.wait(100);
     if(!finished&&!stopRequested&&(new File(plan.cancelFile).exists||new Date().getTime()-start>=plan.timeoutMs)){
@@ -92,22 +129,102 @@ try{
       result.stopRequestedAt=new Date().getTime();
     }
     if(!finished&&stopRequested){
-      if(!host.isBatchRunning()){
+      if(!host.isBatchRunning()&&(!hasBatchStatus||host.getBatchEncoderStatus()==="stopped")){
         result.batchStopped=true;finish(false,"CANCELLED",result.stopReason);
       }else if(new Date().getTime()-result.stopRequestedAt>15000){
         finish(false,"UNKNOWN_OUTCOME","AME did not confirm batch stop");
       }
     }
   }
-}catch(err){finish(false,"FAILED",err);}
+}catch(err){finish(false,batchStarted?"UNKNOWN_OUTCOME":"FAILED",err);}
 })();
 '''
 
 
+def _fraction(value) -> Fraction:
+    try:
+        return Fraction(str(value))
+    except (ValueError, ZeroDivisionError):
+        return Fraction(0)
+
+
+def _media_duration(media: dict, stream: dict) -> Fraction:
+    stream_duration = _fraction(stream.get("duration_ts")) * _fraction(stream.get("time_base"))
+    for duration in (stream_duration, _fraction(stream.get("duration")),
+                     _fraction(media.get("format", {}).get("duration"))):
+        if duration > 0:
+            return duration
+    return Fraction(0)
+
+
+def _work_area_ticks(start: Fraction, end: Fraction) -> dict:
+    first, last = (round(value * TICKS_PER_SECOND) for value in (start, end))
+    if not 0 <= first < last < 2**63:
+        raise ValueError("workArea must span at least one Adobe tick and fit the native time range")
+    return {"start": str(first), "end": str(last)}
+
+
+def _verify_output(receipt: dict, output: Path, plan: dict) -> None:
+    receipt["ok"] = False
+    receipt["decoded"] = False
+    if not output.is_file() or output.stat().st_size <= 0:
+        receipt["error"] = "AME output is missing or empty"
+        return
+    receipt["outputSha256"] = sha256_file(output)
+    ffmpeg, ffprobe = shutil.which("ffmpeg"), shutil.which("ffprobe")
+    if not ffmpeg or not ffprobe:
+        receipt["error"] = "FFmpeg and FFprobe are required to verify the encoded artifact"
+        return
+    probe = probe_media(ffprobe, output)
+    if not probe["ok"]:
+        receipt["error"] = f"Unable to inspect AME output: {probe['error']}"
+        return
+    media = receipt["media"] = probe["data"]
+    video, audio = first_stream(media, "video"), first_stream(media, "audio")
+    command = [ffmpeg, "-nostdin", "-v", "error", "-xerror", *LOCAL_INPUT, "-i", str(output)]
+    for stream in (video, audio):
+        if stream is not None:
+            command.extend(("-map", f"0:{stream['index']}"))
+    if video:
+        command.extend(("-fps_mode", "passthrough"))
+    decoded = subprocess.run([*command, "-progress", "pipe:1", "-f", "null", "-"],
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+    receipt["decoded"] = decoded.returncode == 0
+    if not receipt["decoded"]:
+        receipt["error"] = f"AME output failed to decode: {decoded.stderr.strip()[-4000:]}"
+        return
+    if video and (frames := re.findall(r"^frame=\s*(\d+)$", decoded.stdout, re.MULTILINE)):
+        receipt["decodedVideoFrames"] = int(frames[-1])
+    if video and (source_video := plan.get("sourceVideoTiming")):
+        source_rate = _fraction(source_video["frameRate"])
+        if _fraction(video.get("r_frame_rate")) == source_rate:
+            receipt["expectedVideoFrames"] = source_video["frames"]
+            receipt["frameCountMatches"] = receipt.get("decodedVideoFrames") == source_video["frames"]
+    if "workArea" in plan:
+        area = plan["workAreaTicks"]
+        expected = Fraction(int(area["end"]) - int(area["start"]), TICKS_PER_SECOND)
+        actual = _media_duration(media, video or audio)
+        rate = _fraction((video or {}).get("avg_frame_rate"))
+        tolerance = max(Fraction(1, 1000), 1 / (4 * rate)) if rate > 0 else Fraction(1, 20)
+        receipt["expectedDurationSeconds"] = float(expected)
+        receipt["actualDurationSeconds"] = float(actual)
+        receipt["durationMatches"] = actual > 0 and abs(actual - expected) <= tolerance
+        if not receipt["durationMatches"]:
+            receipt["error"] = "Rendered duration differs from the requested work area"
+            return
+    if receipt.get("frameCountMatches") is False:
+        receipt["error"] = "Rendered frame count differs from the same-rate full source"
+        return
+    receipt["ok"] = True
+
+
 def run(plan: dict, work: Path, timeout: float = 300, executable: str | None = None) -> dict:
     lock = Path(tempfile.gettempdir()) / "aae-media-encoder-execution.lock"
-    with _process_lock(lock):
-        return _run(plan, work, timeout, executable)
+    try:
+        with _process_lock(lock):
+            return _run(plan, work, timeout, executable)
+    except RuntimeError as exc:
+        raise ValueError(str(exc)) from exc
 
 
 def _run(plan: dict, work: Path, timeout: float, executable: str | None) -> dict:
@@ -124,15 +241,20 @@ def _run(plan: dict, work: Path, timeout: float, executable: str | None) -> dict
     executable = executable or find_adobe_tool("media_encoder")
     if not executable:
         raise ValueError("Adobe Media Encoder is unavailable")
+    executable_path = Path(executable).resolve()
+    ame_names = {"adobe media encoder", "adobe media encoder.exe", executable_path.name.casefold()}
     for process in psutil.process_iter(["name", "exe"]):
         try:
             running = process.info.get("exe")
-            if running and Path(running).resolve() == Path(executable).resolve():
-                raise ValueError("AME command-line dispatch requires a fresh session. Close the idle AME session before dispatch")
+            name = process.info.get("name") or ""
+            if name.casefold() in ame_names or (running and Path(running).resolve() == executable_path):
+                raise ValueError("AME command-line dispatch requires a fresh session; an AME process is already open")
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
     checked = {**plan, "executionId": uuid.uuid4().hex, "timeoutMs": int(timeout * 1000),
                "closeOnFinish": plan.get("closeOnFinish", True)}
+    for field in ("entireSource", "workAreaTicks", "sourceVideoTiming"):
+        checked.pop(field, None)
     if type(checked["closeOnFinish"]) is not bool:
         raise ValueError("closeOnFinish must be boolean")
     for field in ("source", "preset", "project"):
@@ -150,7 +272,14 @@ def _run(plan: dict, work: Path, timeout: float, executable: str | None) -> dict
         checked["output"] = str(output)
     if plan["operation"] == "dynamic_link" and not isinstance(plan.get("itemGuid"), str):
         raise ValueError("Dynamic Link requires an explicit itemGuid")
-    if plan["operation"] == "encode" and "workArea" not in checked:
+    if "workArea" in plan:
+        area = plan["workArea"]
+        if not isinstance(area, dict) or set(area) != {"start", "end"} or any(
+            type(area[key]) not in (int, float) for key in ("start", "end")
+        ) or not 0 <= area["start"] < area["end"] <= (2**63 - 1) / TICKS_PER_SECOND:
+            raise ValueError("workArea requires finite start and end seconds with 0 <= start < end")
+        checked["workAreaTicks"] = _work_area_ticks(_fraction(area["start"]), _fraction(area["end"]))
+    elif plan["operation"] == "encode":
         ffprobe = shutil.which("ffprobe")
         if not ffprobe:
             raise ValueError("FFprobe is required to determine the source range")
@@ -158,17 +287,18 @@ def _run(plan: dict, work: Path, timeout: float, executable: str | None) -> dict
         if not source_probe["ok"]:
             raise ValueError("Cannot inspect the AME source range")
         source_video = first_stream(source_probe["data"], "video")
-        stream = source_video or first_stream(source_probe["data"], "audio") or {}
-        duration = float(stream.get("duration") or source_probe["data"].get("format", {}).get("duration") or 0)
-        if not math.isfinite(duration) or duration <= 0:
+        stream = source_video or first_stream(source_probe["data"], "audio")
+        duration = _media_duration(source_probe["data"], stream)
+        if duration <= 0:
             raise ValueError("Source duration is unavailable")
-        checked["workArea"] = {"start": 0, "end": duration}
-    if "workArea" in plan:
-        area = plan["workArea"]
-        if not isinstance(area, dict) or set(area) != {"start", "end"} or any(
-            type(area[key]) not in (int, float) or not math.isfinite(area[key]) for key in ("start", "end")
-        ) or not 0 <= area["start"] < area["end"]:
-            raise ValueError("workArea requires finite start and end seconds with 0 <= start < end")
+        checked["workArea"] = {"start": 0, "end": float(duration)}
+        checked["workAreaTicks"] = _work_area_ticks(Fraction(0), duration)
+        checked["entireSource"] = True
+        if source_video:
+            rate = _fraction(source_video.get("avg_frame_rate"))
+            frames = _fraction(source_video.get("nb_frames"))
+            if rate > 0 and rate == _fraction(source_video.get("r_frame_rate")) and frames == duration * rate:
+                checked["sourceVideoTiming"] = {"frameRate": str(rate), "frames": int(frames)}
     folder = Path(tempfile.mkdtemp(prefix="ame-", dir=work))
     result, events, script = folder / "result.json", folder / "events.json", folder / "dispatch.jsx"
     checked["cancelFile"] = str(folder / "cancel")
@@ -192,52 +322,31 @@ def _run(plan: dict, work: Path, timeout: float, executable: str | None) -> dict
                 raise ValueError("AME execution ID mismatch")
             receipt["workspace"] = str(folder)
             if receipt.get("ok") and plan["operation"] != "inspect":
-                output = Path(checked["output"])
-                receipt["ok"] = output.is_file() and output.stat().st_size > 0
-                if receipt["ok"]:
-                    receipt["outputSha256"] = sha256_file(output)
-                    ffmpeg, ffprobe = shutil.which("ffmpeg"), shutil.which("ffprobe")
-                    if ffmpeg and ffprobe:
-                        probe = subprocess.run([ffprobe, "-v", "error", "-show_streams", "-show_format",
-                                                "-of", "json", str(output)], capture_output=True, text=True, timeout=60)
-                        decoded = subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-xerror", "-i",
-                                                  str(output), "-f", "null", "-"], capture_output=True, timeout=120)
-                        receipt["decoded"] = probe.returncode == decoded.returncode == 0
-                        if probe.returncode == 0:
-                            receipt["media"] = json.loads(probe.stdout)
-                        receipt["ok"] = receipt["decoded"]
-                        if receipt["ok"] and "workArea" in checked:
-                            media = receipt["media"]
-                            stream = first_stream(media, "video") or first_stream(media, "audio") or {}
-                            rate = Fraction(stream.get("avg_frame_rate") or "0")
-                            tolerance = max(0.001, float(1 / rate) / 4) if rate > 0 else 0.05
-                            expected_duration = checked["workArea"]["end"] - checked["workArea"]["start"]
-                            actual_duration = float(stream.get("duration") or media["format"].get("duration") or 0)
-                            receipt["durationMatches"] = abs(actual_duration - expected_duration) <= tolerance
-                            receipt["expectedDurationSeconds"] = expected_duration
-                            receipt["ok"] = receipt["durationMatches"]
-                            if not receipt["ok"]:
-                                receipt["error"] = "Rendered duration differs from the requested work area"
-                    else:
-                        receipt["decoded"] = False
-                        receipt["ok"] = False
-                        receipt["error"] = "FFmpeg and FFprobe are required to verify the encoded artifact"
-            (folder / "receipt.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
-            if checked["closeOnFinish"]:
+                try:
+                    _verify_output(receipt, Path(checked["output"]), checked)
+                except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                    receipt["ok"] = False
+                    receipt["error"] = f"Unable to verify AME output: {exc}"
+            if checked["closeOnFinish"] and receipt.get("state") != "UNKNOWN_OUTCOME":
                 try:
                     process.wait(timeout=15)
                     receipt["sessionClosed"] = True
                 except subprocess.TimeoutExpired:
                     receipt["sessionClosed"] = False
-                (folder / "receipt.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
+            write_json(folder / "receipt.json", receipt)
             return receipt
         exit_code = process.poll()
         if exit_code not in (None, 0):
             break
         time.sleep(0.1)
     receipt = {"ok": False, "state": "UNKNOWN_OUTCOME", "workspace": str(folder),
+               "executionId": checked["executionId"],
                "error": "AME returned no correlated result before exit or deadline"}
-    (folder / "receipt.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
+    try:
+        (folder / "cancel").touch()
+    except OSError as exc:
+        receipt["cancelRequestError"] = str(exc)
+    write_json(folder / "receipt.json", receipt)
     return receipt
 
 

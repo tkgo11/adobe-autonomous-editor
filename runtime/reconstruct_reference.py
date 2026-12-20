@@ -476,10 +476,10 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
                 {"op": "setLayerTiming", "comp": comp, "name": name, **timing},
                 {"op": "setLayerSwitches", "comp": comp, "name": name, "audioEnabled": True, "videoEnabled": False},
                 {"op": "setProperty", "comp": comp, "name": name,
-                 "path": ["ADBE Audio Group", "ADBE Audio Levels"], "value": clip["gainDb"]},
+                 "path": ["ADBE Audio Group", "ADBE Audio Levels"], "value": list(reversed(clip["gainDb"]))},
             ])
             expected.append({"name": name, "sourcePath": packaged[source], "audioEnabled": True,
-                             "videoEnabled": False, **timing})
+                             "videoEnabled": False, "gainDb": clip["gainDb"], **timing})
         if audio_clips is not None:
             write_json(work / "audio-plan.json", {"version": 1, "clips": audio_clips})
         write_json(work / "edit-spec.json", spec)
@@ -497,10 +497,15 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
                     len(layers) != len(expected)):
                 raise ValueError("Native composition raster, timing or layer count differs from the requested cut")
             for layer, target in zip(layers, reversed(expected)):
+                gain = target.get("gainDb")
+                actual_gain = layer.get("audioGainDb")
+                gain_matches = gain is None or (isinstance(actual_gain, list) and len(actual_gain) == 2 and
+                                                all(abs(a - b) <= 1e-5 for a, b in zip(gain, actual_gain)))
                 if (layer["name"] != target["name"] or not layer.get("sourcePath") or
                         Path(layer["sourcePath"]).resolve() != target["sourcePath"] or
                         layer["enabled"] != target.get("videoEnabled", True) or
                         layer.get("audioEnabled") != target["audioEnabled"] or
+                        not gain_matches or
                         any(abs(layer[key] - target[key]) >= seconds(0.25) for key in ("startTime", "inPoint", "outPoint"))):
                     raise ValueError(f"Native layer timing or source mismatch: {target['name']}")
 

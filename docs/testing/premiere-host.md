@@ -1,6 +1,6 @@
 # Premiere Pro 호스트 통합 검증
 
-상태는 **BLOCKED**입니다. 현재 Linux 환경에서 아래 명령을 실행하면 종료 코드 2와 함께 Premiere 호스트가 없다는 메시지를 반환합니다. JavaScript 계약 테스트는 Adobe 외부에서 브리지 코드를 실행하므로 실제 편집 결과는 호스트 테스트에서 확인해야 합니다.
+Windows Premiere 27.0.1에서 실행한 호스트 시나리오는 통과했습니다. 최신 증거와 제한 사항은 `docs/audit/windows-production-verification.md`에 기록되어 있습니다. Linux에서 아래 명령을 실행하면 종료 코드 2와 함께 Premiere 호스트가 없다는 메시지를 반환합니다. JavaScript 계약 테스트는 Adobe 외부에서 브리지 코드를 실행하므로 실제 편집 결과는 호스트 테스트에서 확인해야 합니다.
 
 ```bash
 python tests/premiere_host.py --run-disposable-host-tests
@@ -28,6 +28,7 @@ After installing the CCX, use **Window → UXP Plugins → Autonomous Editor Bri
 - A/V 클립 위치 비교는 링크 식별자를 검증하지 않습니다. 링크 유지, 분할, 트림, 이동, 삭제, 리플 편집, 키프레임, AME 완료 및 취소, 실제 플러그인의 파라미터 범위, Windows·macOS 버전 매트릭스는 아직 호스트에서 확인하지 못했습니다.
 - Premiere UXP 단독으로 파일을 읽는 데 필요한 광범위한 파일 권한은 요청하지 않습니다. 내보내기 응답의 `artifactVerification: "required"`는 파일 검증이 남았음을 나타냅니다. 호스트 실행기는 같은 장비에서 파일과 내용 검증을 수행합니다.
 - 기존 프로젝트를 변경하는 작업에는 `projectState`에서 확인한 `projectGuid`를 전달합니다. 시퀀스를 변경하거나 내보내는 작업에는 `sequenceGuid`도 지정합니다. 클립 편집에는 `listTimeline`의 `itemSelector`를 사용합니다. 이 선택자는 트랙 ID, 소스 ID, 타임라인 시작 틱을 묶으며, 같은 위치에 후보가 여러 개면 거부합니다. 시간 이동이나 트림 후에는 타임라인을 다시 조회합니다.
+- `editTrackItems` accepts an `items` array of explicit audio/video selectors with `endTicks` from native readback. Supply either `moveBySeconds` or nonnegative `trimStartBySeconds`/`trimEndBySeconds`. Include each intended same-source A/V member. Native Windows evidence covers paired moves, inward trims and project reopen. Link-group membership discovery remains pending. `insertProjectItem` accepts one of `timeSeconds` or `timeTicks`. Exact tick input preserves the requested representation, while native insertion may still align the inserted clips to a different position. A failed postcondition requires timeline reconciliation before retry.
 - 기존의 활성 프로젝트, 활성 시퀀스, 인덱스 방식으로 직접 호출하려면 각각 `useActiveProject: true`, `useActiveSequence: true`, `useItemIndex: true`를 명시합니다. 프로젝트 닫기에는 프로젝트 GUID와 예상 경로가 모두 필요합니다.
 - 전사 언어 코드는 Adobe의 `language` 옵션에 전달합니다. Adobe의 자동 언어 감지 환경설정이 켜져 있으면 해당 설정이 요청 언어보다 우선하므로 브리지 결과의 `requestedLanguage`는 결과 언어에 대한 증거가 아닙니다. 호스트에서 다운로드한 언어 팩이 있어야 합니다.
 

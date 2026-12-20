@@ -110,6 +110,15 @@ withItems([comp]);
 """, fixture_scope=True)
             self.assertEqual(output["ok"], expected, output)
 
+    def test_comp_audio_gain_snapshot_uses_plan_channel_order(self):
+        output, _ = self.run_plan([{"op": "inspectComp", "comp": 1}], """
+const layer={id:5,name:'Audio',enabled:false,audioEnabled:true,
+ property(name){if(name==='ADBE Audio Group')return {property(){return {value:[-6,-3]};}};return null;}};
+withItems([new CompItem('Comp',1,[layer])]);
+""")
+        self.assertTrue(output["ok"], output)
+        self.assertEqual(output["actions"][0]["composition"]["layers"][0]["audioGainDb"], [-3, -6])
+
     def test_missing_dirty_state_fails_closed(self):
         output, state = self.run_plan([{"op": "newProject"}], """
 app.project = {numItems: 0, file: null, close() { state.closed = true; }};

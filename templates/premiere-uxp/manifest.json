@@ -2,7 +2,7 @@
   "manifestVersion": 5,
   "id": "com.autonomous-editor.bridge",
   "name": "Autonomous Editor Bridge",
-  "version": "0.6.8",
+  "version": "0.6.11",
   "main": "index.html",
   "host": {
     "app": "premierepro",
