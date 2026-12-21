@@ -1,12 +1,40 @@
-# Autonomous Video Editor Skill
+<h1 align="center">Adobe Autonomous Editor</h1>
 
-A high-autonomy Agent Skill plus executable local runtime for turning **footage/assets + a natural-language brief** into finished video projects and rendered deliverables. It uses the video-related [Crafting Apps](https://getartcraft.com/apps) CLIs first—FilmCraft for editing and EffectCraft for motion/VFX—then uses Adobe Premiere Pro or After Effects only when the required feature is unavailable or fails verification.
+<p align="center">
+  <img src=".github/assets/editor-banner.webp" alt="From footage to finished video. An Agent Skill with a local editing runtime, editable projects, and verified exports." width="100%">
+</p>
 
-The design target is: **the user supplies media and requirements; the agent operates the editors.** It does not promise to bypass licensing, UAC/admin consent, third-party purchases, or other external permission boundaries. Routine editing should require no manual timeline operation by the user.
+<p align="center">
+  <a href="https://agentskills.io/specification"><img src="https://img.shields.io/badge/Agent_Skills-local_runtime-7056c8?style=flat-square" alt="Agent Skills format with a local runtime"></a>
+  <a href="https://github.com/tkgo11/adobe-autonomous-editor/actions/workflows/selftest.yml"><img src="https://img.shields.io/github/actions/workflow/status/tkgo11/adobe-autonomous-editor/selftest.yml?branch=main&amp;style=flat-square&amp;label=selftest" alt="Package self-test status"></a>
+</p>
 
-## Quick install
+<p align="center">
+  <a href="#quick-start"><strong>Quick start</strong></a> &nbsp;·&nbsp;
+  <a href="#how-it-works">How it works</a> &nbsp;·&nbsp;
+  <a href="#workflows">Workflows</a> &nbsp;·&nbsp;
+  <a href="#runtime-reference">Runtime reference</a>
+</p>
 
-This repository is itself the installable skill directory. Install the **whole repository**; do not copy only `SKILL.md`, because the skill uses the bundled `runtime/`, `scripts/`, `workflows/`, `templates/`, schemas, references, and internal initialize skill.
+Give your agent footage and a creative brief. This Agent Skill ships a local runtime that analyzes the media, builds the edit, renders it, and uses the result to drive repairs. You get the **final video, editable project files, and a record of what ran**.
+
+## Why this skill
+
+| Capability | What it means for your edit |
+| --- | --- |
+| **Owns the whole job** | The agent prepares the workspace, chooses an editorial workflow, and handles timeline operations from ingest to export. |
+| **Routes each operation** | [FilmCraft and EffectCraft](https://getartcraft.com/apps) handle editing and motion/VFX by default. When an operation cannot start there, the plan can route it to Premiere Pro or After Effects. Uncertain changes stop for reconciliation. |
+| **Checks the rendered result** | FFmpeg and FFprobe check the delivery spec. Contact sheets, representative frames, and waveforms give the agent evidence to inspect, repair, and rerender. |
+| **Hands back an editable project** | Keep the `.fcproj` / `.ecproj` files and any `.prproj` / `.aep` files used for fallback, alongside the final exports and execution report. |
+
+## Quick start
+
+### 1. Install the skill
+
+The installers place the complete skill under `~/.agents/skills/adobe-autonomous-editor/` (`%USERPROFILE%\.agents\skills\adobe-autonomous-editor\` on Windows). If your agent uses a different skills directory, clone the whole repository there so it can find the bundled runtime, workflows, and templates.
+
+<details open>
+<summary><strong>Windows</strong> · PowerShell</summary>
 
 ```powershell
 $installer = Join-Path $env:TEMP "install-adobe-autonomous-editor.ps1"
@@ -14,215 +42,136 @@ Invoke-WebRequest "https://raw.githubusercontent.com/tkgo11/adobe-autonomous-edi
 & $installer
 ```
 
-The default destination is:
+</details>
 
-```text
-%USERPROFILE%\.agents\skills\adobe-autonomous-editor\
-```
-
-Restart Codex (or start a fresh session), then invoke:
-
-```text
-$adobe-autonomous-editor
-```
-
-On macOS or Linux:
+<details>
+<summary><strong>macOS / Linux</strong> · Bash</summary>
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/tkgo11/adobe-autonomous-editor/main/install.sh -o /tmp/install-adobe-autonomous-editor.sh
 bash /tmp/install-adobe-autonomous-editor.sh
 ```
 
-You only need to provide the footage/assets and the result you want. The skill bootstraps its isolated Python environment, Python packages, ffmpeg/ffprobe, optional local transcription stack, and the official FilmCraft/EffectCraft command-line releases. It discovers installed Adobe fallbacks and activates an Adobe control surface only when needed.
+</details>
 
-Example:
+### 2. Load the skill and give your agent a brief
 
-```text
-$adobe-autonomous-editor Use D:\Footage\shoot to create a polished 60-second vertical product video. Use Crafting Apps first and Adobe only as fallback.
-```
-
-## Editor policy and CLI setup
-
-The default policy is `crafting-first`. Only FilmCraft and EffectCraft are included; the other Crafting Apps are intentionally out of scope for video editing. `runtime/bootstrap.py` creates the isolated runtime and delegates to `runtime/initialize.py --auto`, which reuses machine-local installs and downloads missing official release archives from `storytold/filmcraft` and `storytold/effectcraft`. Every Crafting Apps archive must match its release's `SHA256SUMS.txt` before extraction.
-
-To inspect or install the CLIs directly:
-
-```powershell
-python runtime\crafting_apps.py status --state-dir "$env:USERPROFILE\.adobe-autonomous-editor"
-python runtime\crafting_apps.py install --state-dir "$env:USERPROFILE\.adobe-autonomous-editor"
-```
-
-To retain the old Adobe-only behavior for a specific job, initialize it with `--editor-priority adobe-only` or pass `-EditorPriority adobe-only` to `scripts/initialize_job.ps1`.
-
-For a supplied reference video, the [reference reconstruction workflow](docs/testing/reference-reconstruction.md) can infer straight cuts from local source media, generate missing-shot specifications, build an editable candidate, and compare renders frame by frame on a common grid.
-
-For project-only installation, manual Git installation, updates, uninstalling, verification, macOS/Linux skill discovery, and troubleshooting, see **[INSTALL.md](INSTALL.md)**.
-
-The package also includes `agents/openai.yaml`, so Codex can show a human-friendly skill name, description, and default invocation prompt.
-
-## Architecture
-
-The package now has four layers:
-
-1. **Internal prerequisite skills (`skills/`)** — `skills/initialize/SKILL.md` installs/probes FilmCraft and EffectCraft first, then prepares Adobe fallbacks.
-2. **Root orchestration skill (`SKILL.md`)** — Crafting Apps-first routing, workflow selection, verification and repair loop.
-3. **Workflow modules (`workflows/`)** — common editorial patterns loaded only when relevant.
-4. **Executable runtime (`runtime/`)** — real Premiere RPC, After Effects action-plan RPC, Windows UIA/macOS Accessibility fallback, source inventory, plan execution, and render-review tooling.
-
-## Executable control plane
-
-Run `python runtime/discover_hosts.py --include-artifacts` to inventory executable versions and installed plugin, extension, script and preset files. Use `--probe-after-effects --all-ae-pages` or `--premiere-secret-file <path>` to add live native catalogs when those surfaces are available. File discovery does not verify that the host loads an artifact or can control it.
+Start a new session in an Agent Skills-compatible client with access to your footage and permission to run local commands. Use your client's skill invocation syntax. In Codex, for example:
 
 ```text
-AI agent / runtime/execute_plan.py
-        |
-        +--> filmcraft-cli --> .fcproj / editorial render
-        |
-        +--> effectcraft-cli --> .ecproj / motion-VFX render
-        |
-        +--> ws://127.0.0.1:8766  (controller)
-        |           |
-        |      runtime/orchestrator.py
-        |           |
-        |           +--> ws://127.0.0.1:8765 <-- Premiere UXP bridge
-        |
-        +--> runtime/ae_rpc.py --> After Effects -r generated.jsx
-        |
-        +--> runtime/desktop_driver.py --> Windows UIA or macOS Accessibility / input / screenshots
-        |
-        +--> runtime/analyze_media.py --> scenes / silence / metadata
-        |
-        +--> runtime/transcribe.py --> local timestamped STT / SRT / VTT
-        |
-        +--> ffmpeg / ffprobe --> spec QC + runtime/review_packet.py
+$adobe-autonomous-editor
 
-runtime/supervisor.py watches broker/Premiere health and performs bounded restarts.
+Use the footage in ./footage to create a 60-second vertical product video.
+Open with the product in action, add readable captions and a clean end card,
+and deliver a 1080 × 1920 H.264 export plus the editable project.
 ```
 
-The Premiere bridge and controller authenticate with a machine-local random secret and bind to loopback. The UXP bridge is an Adobe fallback and uses an explicit operation registry; it does not accept arbitrary JavaScript/eval over the socket.
+> [!TIP]
+> The first job creates an isolated Python environment and provisions FFmpeg/FFprobe and the FilmCraft/EffectCraft CLIs. Optional local transcription dependencies install on first use. See the [installation guide](INSTALL.md) for manual Git installation, project scope, updates, and troubleshooting.
 
-## Premiere runtime coverage
+## How it works
 
-`templates/premiere-uxp/index.js` is no longer a two-command starter. It includes handlers for:
-
-- project create/open/save/save-as and state inspection;
-- recursive project-item inventory, rename/label/move/remove;
-- media import and bin creation;
-- proxy attach, media relink/refresh, and subclip creation where the host exposes it;
-- Premiere Transcript API start/export/import/language discovery, with local STT fallback;
-- sequence creation/from-media/open/activation/delete/close;
-- sequence settings inspection, render-quality controls, and track rename;
-- complete basic timeline inspection;
-- insert/overwrite edits;
-- clip in/out/start/end/move/disable/rename;
-- audio/video track mute;
-- sequence in/out and playhead;
-- sequence markers;
-- caption track listing, mute and rename where the host exposes caption tracks;
-- video/audio effect discovery and application;
-- component/effect parameter inspection;
-- static parameter values and keyframes;
-- video transitions;
-- MOGRT insertion;
-- After Effects comp import/Dynamic Link entry points exposed by Premiere;
-- frame export;
-- Premiere/AME sequence export, encoder availability status, AME launch and batch start;
-- OTIO/FCPXML/AAF export where the installed Premiere version exposes it.
-
-Missing host API functionality is a **routing signal**: the skill drops to UI Automation/vision rather than declaring the UI feature impossible.
-
-## After Effects runtime coverage
-
-`runtime/ae_rpc.py` compiles a JSON action plan into explicit ExtendScript. Bundled operations include:
-
-- new/open/save projects;
-- file import and folders;
-- comps;
-- footage/text/solid/null/shape/camera/light layers;
-- layer timing and transforms;
-- arbitrary property paths plus generic property-group add/remove/duplicate/reorder (useful for shape contents, text animators and other extensible groups);
-- expressions;
-- keyframes, removal, temporal interpolation/easing, and spatial tangents;
-- layer switches, blending mode, layer ordering/source replacement, track mattes, and time remapping;
-- text-document styling controls;
-- masks, mask paths and mask properties;
-- comp work-area/core property controls;
-- markers;
-- effects and effect parameters;
-- parenting, duplicate/remove, precompose;
-- render queue/output module setup, templates/settings, render ranges, and render;
-- named/ID menu-command execution for scriptable menu fallbacks.
-
-For uncommon AE scripting capabilities not yet represented in the action DSL, the root skill may generate a one-off reviewed JSX script, execute it through the same dispatcher, and validate the resulting render/state. API-independent UI operations remain available through the desktop fallback.
-
-## Desktop UI / Computer-Use fallback
-
-`runtime/desktop_driver.py` provides a deterministic lower layer for functions that Adobe APIs do not expose. It uses Windows UI Automation on Windows and System Events Accessibility plus CoreGraphics input on macOS. It can:
-
-- discover/focus/wait for application windows;
-- dump the UI Automation accessibility tree;
-- click and fill accessible controls;
-- invoke native menus where exposed;
-- send key sequences/hotkeys;
-- click deterministic screen coordinates;
-- capture full-screen or application screenshots.
-
-A vision-capable agent can repeatedly inspect screenshots/accessibility state, issue the next action, and verify the result. This is the coverage layer for interactive-only tracking/roto/plugin dialogs/new Adobe UI features.
-
-## Initialize skill
-
-Every job begins with `skills/initialize/SKILL.md`, implemented by the standard-library `runtime/bootstrap.py`, `runtime/initialize.py`, and the PowerShell/Bash wrappers.
-
-It creates/resumes the job workspace, inventories source files read-only, installs/probes the FilmCraft and EffectCraft CLIs, discovers Adobe binaries and versions, generates a machine-authenticated Premiere `.ccx` bridge, can invoke Adobe UPIA, starts the local broker, probes AE JSX, detects platform desktop-accessibility availability, and writes:
-
-- `analysis/environment.json`
-- `analysis/source_inventory.json`
-- `plans/capability_matrix.json`
-- `plans/init_state.json`
-
-`-Source` also accepts individual media URLs supported by `yt-dlp`, including YouTube URLs. The initializer downloads each URL into the job's `source/downloads/` directory only when a URL is supplied, then inventories the local file. It does not download playlists. Downloaded media and any source-provided license metadata are recorded in `analysis/asset_rights.json` and `analysis/asset_rights.md`. A missing license is marked as unknown, and every downloaded asset requires a rights and site-terms review before use or publication. A download alone grants no reuse rights.
-
-After source analysis, the editor can identify missing supporting images or footage itself. It records each specific need in `plans/asset_needs.json` and runs `runtime/stock_assets.py`. The tool searches Pexels, Pixabay, Wikimedia Commons, and Shutterstock; downloads a suitable result for each need when rights allow; and updates the source inventory, candidate log, and rights report. Commons needs no API key. Set `PEXELS_API_KEY`, `PIXABAY_API_KEY`, or `SHUTTERSTOCK_API_TOKEN` to enable those providers. Shutterstock search results without an existing redownloadable license remain candidates only. The editor must inspect downloaded media and verify license terms, attribution, and releases before delivery.
-
-Example need file:
-
-```json
-[{"media_type":"video","query":"city skyline at dusk","reason":"establish location before interview"}]
+```mermaid
+flowchart TD
+    brief["Footage + creative brief"] --> prep["Inventory sources and probe capabilities"]
+    prep --> plan["Choose a workflow and build the edit plan"]
+    plan --> edit["Edit and render"]
+    edit --> review["Inspect the render against the delivery spec"]
+    review -->|Needs repair| edit
+    review -->|Passes| delivery["Final exports + editable projects + report"]
 ```
 
-The machine bridge secret is stored under the local user profile and reused across jobs, avoiding a new plugin installation for every edit.
+The default `crafting-first` policy probes the installed toolchain. The [plan runner](runtime/execute_plan.py) uses typed read-only postconditions or built-in evidence to verify changes. Ordered fallbacks inherit the action’s acceptance checks. The job journal records verified work for resume and flags uncertain changes for reconciliation. When a Premiere fallback is selected, the runner can initialize the bridge, broker, and host on demand.
 
-## Typical unattended bootstrap on Windows
+| Work | Primary engine | Adobe fallback |
+| --- | --- | --- |
+| Timeline editing, captions, audio, color, and delivery | FilmCraft CLI | Premiere Pro via UXP |
+| Motion graphics, compositing, and VFX | EffectCraft CLI | After Effects via JSX |
+| Host features available through the UI | — | Windows UI Automation or macOS Accessibility, with keyboard, mouse, and vision as needed |
+
+**Windows and macOS** support the Crafting Apps pipeline and optional locally installed Adobe apps. The modern Premiere bridge targets Premiere Pro 25.6+, and Adobe Media Encoder is optional for queueing. On **Linux**, the Crafting Apps and media pipeline run without Adobe desktop apps. If a job needs to start in Adobe, initialize it with `--editor-priority adobe-only` or with `-EditorPriority adobe-only` in the PowerShell wrapper.
+
+Adobe licensing and sign-in, operating-system consent, and permissions for third-party purchases or uploads still apply. Routine editing takes place in an isolated job workspace with source media inventoried read-only.
+
+## Workflows
+
+| If you’re making… | Start with |
+| --- | --- |
+| A short, vertical social edit or clips from a longer master | [Short-form vertical](workflows/short-form-vertical.md) · [Repurpose to social](workflows/repurpose-master-to-social.md) |
+| A presenter-led video, long-form episode, or interview | [Talking head](workflows/talking-head.md) · [YouTube long-form](workflows/youtube-longform.md) · [Interview / podcast](workflows/interview-podcast.md) |
+| A product spot, event reel, or software tutorial | [Commercial / product ad](workflows/commercial-product-ad.md) · [Event highlight](workflows/event-highlight.md) · [Tutorial / screencast](workflows/tutorial-screencast.md) |
+
+The agent can add [captions and localization](workflows/captions-localization.md) and [multicam synchronization](workflows/multicam-sync.md) to a primary workflow. See the [workflow catalog](workflows/README.md) for how modules compose.
+
+## Runtime reference
+
+The [reference reconstruction workflow](docs/testing/reference-reconstruction.md) matches local source ranges to a supplied reference, reports missing shots, assembles an editable candidate, and compares decoded renders.
+
+Run `python runtime/discover_hosts.py --include-artifacts` to inventory installed hosts and artifacts. Add `--probe-after-effects --all-ae-pages` or `--premiere-secret-file <path>` to query live catalogs where available.
+
+| Entry point | What it handles |
+| --- | --- |
+| [Agent skill](SKILL.md) · [Codex metadata](agents/openai.yaml) | Editorial planning, execution, review, repair, and handoff |
+| [Initializer](skills/initialize/SKILL.md) | Workspace creation, source inventory, toolchain bootstrap, and the capability matrix |
+| [Execution plans and recovery](docs/execution-plans.md) · [Plan schema](schemas/execution_plan.schema.json) | Typed verification, fallbacks, execution reports, and journal-based resume |
+| [Runtime architecture](references/runtime-architecture.md) | Local editor integrations, toolchain setup, and job execution |
+| [Single-camera production](runtime/produce_single_camera.py) · [Multicut production](runtime/produce_multicut.py) | Verified FilmCraft cuts, including multi-segment edit specs with dissolves |
+| [Adobe control surfaces](references/control-surfaces.md) | Premiere UXP, After Effects JSX, desktop automation, and feature-probed legacy layers |
+| [Render QC](scripts/qc.py) · [Review packet](runtime/review_packet.py) · [Delivery verification](docs/testing/delivery.md) | Decode and stream checks, delivery format and duration, black/freeze/silence, loudness and true peak, and visual/audio evidence |
+| [Capability matrix](docs/audit/capability-matrix.md) · [Test evidence](docs/audit/final-review.md) · [Native host tests](docs/testing/host-integration.md) | Documented coverage, open host gaps, and tests for licensed Adobe hosts |
+| [Local MCP setup](docs/testing/mcp.md) | Optional job status and scoped read-only Premiere inspection over stdio or authenticated loopback HTTP |
+
+<details>
+<summary><strong>Run a job from the terminal</strong></summary>
+
+The skill invokes the initializer at the start of a job. To prepare a workspace for direct runtime use, run these commands from the skill directory.
+
+**Windows**
 
 ```powershell
 ./scripts/initialize_job.ps1 `
   -JobRoot "D:\EditJobs\job-001" `
-  -SkillRoot "D:\skills\adobe-autonomous-editor" `
+  -SkillRoot (Get-Location).Path `
   -Source "D:\Footage\shoot" `
-  -Brief "Create a polished 60-second vertical product video"
+  -Brief "Create a 60-second vertical product video"
 ```
 
-`initialize_job.ps1` defaults to autonomous bootstrap when no control switches are supplied. Crafting-first jobs defer Premiere activation until a selected fallback needs it. Adobe-only jobs set up the Premiere bridge and broker only when Premiere Pro is installed, and can still probe After Effects when Premiere Pro is absent. Use `-NoAuto` only for debugging/manual setup.
+Once an execution plan exists at `plans/plan.json` in the job workspace, run it with the job’s Python environment.
 
-`initialize_job.ps1` provisions a compatible per-job Python base on Windows when none is installed, then `runtime/bootstrap.py` creates a job-local virtual environment and installs the declared runtime dependencies. Initialization also installs a machine-local ffmpeg/ffprobe bundle when the tools are absent. A transcription action installs its optional ML stack on first use. If first-time `.ccx` installation requires OS/Adobe permission approval, the agent should automate permitted visible UI where possible; it must not bypass UAC, Adobe licensing, or security policy.
+```powershell
+$job = "D:\EditJobs\job-001"
+$skill = (Get-Location).Path
+./scripts/run_runtime.ps1 -JobRoot $job -SkillRoot $skill -Command execute_plan `
+  -Arguments @("$job\plans\plan.json", "--job-root", $job, "--skill-root", $skill)
+```
 
-The equivalent macOS/Linux entry point is:
+**macOS / Linux**
 
 ```bash
+job="$HOME/EditJobs/job-001"
+skill="$PWD"
 ./scripts/initialize_job.sh \
-  --job-root "$HOME/EditJobs/job-001" \
-  --skill-root "$HOME/.agents/skills/adobe-autonomous-editor" \
+  --job-root "$job" \
+  --skill-root "$skill" \
   --source "$HOME/Footage/shoot" \
-  --brief "Create a polished 60-second vertical product video"
+  --brief "Create a 60-second vertical product video"
 ```
 
-When Python 3.10+ is absent, `provision_python.sh` downloads a platform-native `uv` release, verifies its published SHA-256 sidecar, and installs an isolated Python 3.12 runtime under the job. No system package-manager or administrator access is required.
+```bash
+./scripts/run_runtime.sh "$job" "$skill" execute_plan "$job/plans/plan.json" \
+  --job-root "$job" --skill-root "$skill"
+```
 
-## Plan execution
+Initialization writes `analysis/environment.json`, `analysis/source_inventory.json`, `plans/capability_matrix.json`, and `plans/init_state.json`. The plan runner defaults to `logs/execution-report.json`. The wrappers also invoke `analyze_media`, `transcribe`, `review_packet`, and `qc`. When calling analysis, review, or QC directly, use `--environment` with the job’s `analysis/environment.json`.
 
-A machine-readable plan can mix analysis, Crafting Apps, Adobe, desktop operations, and QC. Declare typed read-only postconditions for mutations. An ordered fallback must satisfy the same postcondition, and a mutation with an uncertain outcome stops for reconciliation.
+The [execution plan guide](docs/execution-plans.md) covers version 2 plan examples, postconditions, shell authorization, and resuming from the job journal. A `PLAN_VERIFIED` report records the execution plan’s result. The [delivery contract](schemas/delivery_contract.schema.json) specifies separate acceptance criteria for the final video.
 
-This example creates a disposable Premiere project and reads back its path. Replace the path with an absolute path inside the initialized job.
+</details>
+
+<details>
+<summary><strong>Example plan and HDR delivery spec</strong></summary>
+
+This version 2 plan creates a disposable Premiere project and verifies its path through a read-only query. Use an absolute path inside an initialized `adobe-only` job.
 
 ```json
 {
@@ -246,107 +195,7 @@ This example creates a disposable Premiere project and reads back its path. Repl
 }
 ```
 
-The full plan contract includes artifact probes, fallback acceptance, the job journal, and recovery. [Execution plans and recovery](docs/execution-plans.md)
-
-Run follow-on commands through `scripts/run_runtime.ps1` on Windows or `scripts/run_runtime.sh` on macOS/Linux. These launch the requested tool with the job's virtual environment, which contains the dependencies installed during initialization. For example:
-
-```powershell
-./scripts/run_runtime.ps1 -JobRoot "D:\EditJobs\job-001" -SkillRoot "D:\skills\adobe-autonomous-editor" -Command execute_plan -Arguments @("D:\EditJobs\job-001\plans\plan.json", "--job-root", "D:\EditJobs\job-001", "--skill-root", "D:\skills\adobe-autonomous-editor")
-```
-
-```bash
-./scripts/run_runtime.sh "$HOME/EditJobs/job-001" "$HOME/.agents/skills/adobe-autonomous-editor" execute_plan "$HOME/EditJobs/job-001/plans/plan.json" --job-root "$HOME/EditJobs/job-001" --skill-root "$HOME/.agents/skills/adobe-autonomous-editor"
-```
-
-The same wrappers support `analyze_media`, `transcribe`, `review_packet`, `qc`, and other listed runtime commands. They pass the trusted job root so those tools can restore only hash-verified ffmpeg/ffprobe from the private machine cache; media and output folders are never searched for executable paths. When invoking analysis, review-packet, or QC directly instead of through a wrapper, pass `--environment <job>/analysis/environment.json`. Each stage returns structured success/error data and writes an execution report. If a Crafting Apps action fails and selects a Premiere fallback that was not active during initialization, the executor installs/reuses the packaged bridge, starts the broker, launches Premiere, probes connectivity, and retries the Adobe operation automatically.
-
-## Render verification
-
-Rendered output is the source of truth.
-
-- `scripts/qc.py` verifies decode integrity, streams, resolution, FPS, duration, codecs/audio properties, black/freeze/silence policies, EBU R128 loudness and true peak against an optional delivery-spec JSON.
-- `runtime/review_packet.py` generates representative frames, a contact sheet and waveform image for multimodal inspection.
-- `runtime/supervisor.py` performs bounded broker restart and Premiere relaunch recovery without bypassing OS/Adobe security boundaries.
-- The root skill compares the rendered evidence against both universal requirements and workflow-specific QC gates, then repairs and rerenders automatically.
-
-## Workflow modules
-
-Primary modules:
-
-- `talking-head.md`
-- `short-form-vertical.md`
-- `youtube-longform.md`
-- `interview-podcast.md`
-- `tutorial-screencast.md`
-- `event-highlight.md`
-- `commercial-product-ad.md`
-- `repurpose-master-to-social.md`
-
-Composable overlays:
-
-- `captions-localization.md`
-- `multicam-sync.md`
-
-`workflows/manifest.json` and `workflows/workflow-contract.md` define module composition.
-
-## Runtime files
-
-- `runtime/orchestrator.py` — authenticated loopback broker.
-- `runtime/crafting_apps.py` — verified FilmCraft/EffectCraft CLI installer, discovery, probe, and runner.
-- `runtime/bootstrap.py` — standard-library isolated Python dependency bootstrap.
-- `scripts/run_runtime.ps1` / `scripts/run_runtime.sh` — run subsequent commands using the job virtual environment.
-- `runtime/toolchain.py` — machine-local ffmpeg/ffprobe bootstrap and path restoration.
-- `runtime/rpc_client.py` — controller CLI.
-- `runtime/package_bridge.py` — per-machine-secret `.ccx` generator.
-- `runtime/initialize.py` — executable initializer.
-- `runtime/source_inventory.py` — media/project inventory.
-- `runtime/analyze_media.py` — scene/silence/black/loudness planning analysis.
-- `runtime/transcribe.py` — optional fully local timestamped STT + SRT/VTT.
-- `runtime/ae_rpc.py` — AE action DSL → JSX compiler/dispatcher.
-- `runtime/platform_support.py` — Windows/macOS Adobe discovery, versioning, UPIA, and app launching.
-- `runtime/desktop_driver.py` — Windows UIA and macOS Accessibility/UI fallback.
-- `runtime/execute_plan.py` — mixed-engine execution plan runner.
-- `runtime/review_packet.py` — multimodal QC evidence generator.
-- `runtime/produce_single_camera.py` — verified single-camera FilmCraft cut production.
-- `runtime/produce_multicut.py` — edit-spec driven multi-segment FilmCraft cut production with dissolves.
-- `runtime/supervisor.py` — bounded broker/Premiere crash-recovery supervisor.
-- `tests/selftest.py` — offline package/static self-test.
-
-See `references/runtime-architecture.md` for the detailed data flow.
-
-## Baseline dependencies
-
-User-provided applications:
-
-- Adobe Premiere Pro 25.6+;
-- Adobe After Effects;
-- Adobe Media Encoder when AME queueing is desired;
-- Windows PowerShell on Windows, or a POSIX shell plus `curl`/`wget` and `tar` on macOS/Linux.
-
-Python, job-local packages, ffmpeg/ffprobe, FilmCraft, EffectCraft, and optional transcription dependencies are provisioned by the skill and do not require a separate user installation. Base dependencies are declared in `runtime/requirements.txt`; optional local transcription is declared in `runtime/requirements-ml.txt` and is installed automatically on first use.
-
-## Bundled vs on-demand compatibility layers
-
-The package **bundles and tests** the modern control path: Premiere UXP RPC, After Effects JSX RPC, deterministic Windows UIA or macOS Accessibility/input fallback, broker/supervisor, and render QC. Linux supports the complete Crafting Apps/media pipeline, but not Adobe fallback because Adobe does not distribute Premiere Pro or After Effects for Linux. Legacy Premiere CEP/QE and Premiere Hybrid C++ remain **on-demand compatibility/performance layers** and must be feature-probed before use.
-
-## Important boundary
-
-No software layer can truthfully guarantee "every possible feature with zero interaction under every system state." The bootstrap also needs outbound access to its official package/release hosts and permission to create and execute files in the job/user state directories. Other irreducible examples include an expired Adobe license, MFA/login challenges, UAC/AppLocker or macOS privacy consent, a paid third-party plugin that is not licensed, or a destructive external action requiring authorization. The skill defines those as external blockers—not user setup tasks.
-
-For normal licensed/installed environments, its design goal is to keep **editorial operation itself autonomous**, using UXP/JSX first and UI/vision control for the remaining interactive surface.
-
-## Official Adobe references
-
-- Premiere UXP API: https://developer.adobe.com/premiere-pro/uxp/
-- Premiere UXP API fundamentals: https://developer.adobe.com/premiere-pro/uxp/resources/fundamentals/apis/
-- UXP manifest/permissions: https://developer.adobe.com/premiere-pro/uxp/plugins/concepts/manifest/
-- UXP WebSocket/networking: https://developer.adobe.com/premiere-pro/uxp/resources/recipes/network/
-- UXP plugin installation / UPIA: https://developer.adobe.com/premiere-pro/uxp/plugins/distribution/install/
-- Premiere Hybrid plugins: https://developer.adobe.com/premiere-pro/uxp/plugins/hybrid-plugins/
-
-## Verification and coverage
-
-For a 4K 60 fps Rec.2100 PQ deliverable, pass a QC spec such as the following to `scripts/qc.py --spec` (or reference it as `qcSpec` in the delivery contract). This checks the encoded stream's metadata and pixel format; it does not change export settings, convert SDR to HDR, or verify display appearance. Select the appropriate HDR export preset in the native app before verifying.
+For 4K 60 fps Rec.2100 PQ delivery, pass this spec to `scripts/qc.py --spec` or reference it as `qcSpec` in the [delivery contract](docs/testing/delivery.md). Select the HDR export preset in the editor first. These checks cover encoded stream metadata and pixel format. Assess display appearance during visual review.
 
 ```json
 {
@@ -360,6 +209,24 @@ For a 4K 60 fps Rec.2100 PQ deliverable, pass a QC spec such as the following to
 }
 ```
 
-The [capability registry](docs/audit/capability-matrix.md) tracks source operations and open host gaps. [Independent review and test evidence](docs/audit/final-review.md) records the verification boundary. Use the [disposable Adobe host tests](docs/testing/host-integration.md) to collect native evidence on a licensed host. The local [MCP setup](docs/testing/mcp.md) exposes job status and scoped, read-only Premiere inspection over stdio or authenticated loopback HTTP.
+</details>
 
-Run plans with `runtime/execute_plan.py`. A mutating action uses typed read-only postconditions or built-in engine evidence. Explicit local authorization with `--allow-shell` permits reviewing and running shell actions under `crafting-first`. The executor persists intermediate intents and outcomes in the job's SQLite journal. A resumed action checks durable artifact content again. Use `durable: false` on an intermediate artifact check only if a subsequent step is expected to change that artifact. A plan's `PLAN_VERIFIED` status records its execution contract. Final video delivery also requires the separately specified job acceptance criteria.
+<details>
+<summary><strong>Premiere, After Effects, and desktop coverage</strong></summary>
+
+- **Premiere Pro.** The [bundled UXP bridge](templates/premiere-uxp/index.js) handles projects and bins, media import/relink and proxies, sequences and timeline edits, transcripts and caption tracks, effects and keyframes, transitions and MOGRTs, and frame and sequence exports. Supported hosts also expose caption track listing, mute, and rename, as well as Media Encoder availability, launch, and batch start. Interchange formats and Dynamic Link entry points depend on the installed host. The authenticated loopback broker exposes a fixed operation registry.
+- **After Effects.** The [JSX dispatcher](runtime/ae_rpc.py) covers comps, footage and text/shape layers, properties, masks, expressions, effects, keyframes, precomps, and render queue/output modules. The skill can use a reviewed one-off JSX script for additional scriptable operations.
+- **Desktop.** The [desktop driver](runtime/desktop_driver.py) can inspect windows and accessibility trees, invoke menus, send keyboard/mouse input, and capture screenshots for verification. The [supervisor](runtime/supervisor.py) provides bounded Premiere and broker recovery.
+
+Official references are available for [Premiere UXP](https://developer.adobe.com/premiere-pro/uxp/), [plugin installation and UPIA](https://developer.adobe.com/premiere-pro/uxp/plugins/distribution/install/), and [hybrid plugins](https://developer.adobe.com/premiere-pro/uxp/plugins/hybrid-plugins/).
+
+</details>
+
+<details>
+<summary><strong>Media URLs and supplementary stock</strong></summary>
+
+The initializer can ingest individual media URLs supported by `yt-dlp`, including YouTube videos, into the job’s `source/downloads/` directory. The job records source and license metadata in `analysis/asset_rights.json` and `analysis/asset_rights.md`. Review usage rights and site terms before using downloaded assets.
+
+The agent can record missing shots in `plans/asset_needs.json` and use the [stock asset tool](runtime/stock_assets.py) to find supporting images or footage. Wikimedia Commons works without credentials. Pexels, Pixabay, and Shutterstock use `PEXELS_API_KEY`, `PIXABAY_API_KEY`, and `SHUTTERSTOCK_API_TOKEN` respectively. Shutterstock assets without an existing redownloadable license remain candidates.
+
+</details>
