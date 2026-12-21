@@ -163,7 +163,7 @@ def create_server(job: Path, control_port: int, project_guid: str | None = None)
                     result = await session.call_tool(tool_name, arguments)
             return {"ok": not result.is_error, "isError": result.is_error,
                     "structuredContent": result.structured_content,
-                    "content": [{"type": item.type, **({"text": item.text} if getattr(item, "text", None) is not None else {})}
+                    "content": [item.model_dump(mode="json", by_alias=True, exclude_none=True)
                                 for item in result.content]}
         except Exception as exc:
             return {"ok": False, "state": "UNAVAILABLE", "error": type(exc).__name__}

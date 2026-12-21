@@ -1,6 +1,9 @@
 """Native discovery contracts without exposing the licensed desktop."""
 from pathlib import Path
+import stat
 import sys
+import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -9,6 +12,27 @@ import discover_hosts
 
 
 class HostDiscoveryTests(unittest.IsolatedAsyncioTestCase):
+    def test_artifact_catalog_ignores_reparse_points_at_root_and_inside(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            normal = root / "effect.aex"
+            normal.touch()
+            redirected = root / "redirected"
+            redirected.mkdir()
+            (redirected / "hidden.aex").touch()
+            original_lstat = Path.lstat
+
+            def lstat(path):
+                if path == redirected:
+                    return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+                return original_lstat(path)
+
+            with patch.object(Path, "lstat", lstat):
+                report = discover_hosts.artifact_catalog([root, redirected])
+            self.assertEqual(report["state"], "DISCOVERED")
+            self.assertEqual(report["roots"], [str(root)])
+            self.assertEqual([item["path"] for item in report["items"]], [str(normal)])
+
     def test_executable_discovery_does_not_certify_editing(self):
         with patch.object(discover_hosts, "find_adobe_tools", side_effect=lambda name: ["/fixture", "/older"] if name == "premiere" else []), \
                 patch.object(discover_hosts, "product_version", return_value="26.5"):

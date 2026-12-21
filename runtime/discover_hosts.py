@@ -24,11 +24,24 @@ ARTIFACT_TYPES = {".aex": "native_plugin", ".prm": "native_plugin", ".plugin": "
                   ".jsx": "script", ".jsxbin": "script", ".ffx": "animation_preset", ".epr": "encode_preset"}
 
 
+def _is_redirected(info):
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
 def artifact_catalog(roots):
     """List disk artifacts without loading third-party code or following links."""
     artifacts, errors, scanned = {}, [], set()
     for root in roots:
-        if root in scanned or not root.is_dir() or root.is_symlink() or root.is_junction():
+        if root in scanned:
+            continue
+        try:
+            info = root.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as error:
+            errors.append(str(error))
+            continue
+        if not stat.S_ISDIR(info.st_mode) or _is_redirected(info):
             continue
         scanned.add(root)
         for parent, folders, files in os.walk(root, onerror=lambda error: errors.append(str(error))):
@@ -42,7 +55,7 @@ def artifact_catalog(roots):
                     if name in folders:
                         folders.remove(name)
                     continue
-                if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                if _is_redirected(info):
                     if name in folders:
                         folders.remove(name)
                     continue

@@ -75,6 +75,38 @@ class MCPTests(unittest.IsolatedAsyncioTestCase):
         async with stdio_client(settings) as (reader, writer):
             await self.check_session(reader, writer)
 
+    async def test_computer_use_preserves_screenshot_and_embedded_resource(self):
+        provider = self.job / "desktop_fixture.py"
+        provider.write_text('''
+from mcp.server.mcpserver import MCPServer
+from mcp.types import BlobResourceContents, CallToolResult, EmbeddedResource, ImageContent
+
+server = MCPServer("Desktop fixture")
+
+@server.tool()
+def screenshot() -> CallToolResult:
+    return CallToolResult(content=[
+        ImageContent(type="image", data="aW1hZ2U=", mime_type="image/png"),
+        EmbeddedResource(type="resource", resource=BlobResourceContents(
+            uri="file:///preview.png", mime_type="image/png", blob="cHJldmlldw==")),
+    ])
+
+server.run()
+''', encoding="utf-8")
+        config = json.dumps({"command": sys.executable, "args": [str(provider)]})
+        settings = StdioServerParameters(command=sys.executable, args=[str(SERVER), "--job-root", str(self.job)],
+                                        env={"AAE_COMPUTER_USE_MCP": config})
+        async with stdio_client(settings) as (reader, writer):
+            async with ClientSession(reader, writer, read_timeout_seconds=10) as session:
+                await session.initialize()
+                result = await session.call_tool("computer_use_call", {"tool_name": "screenshot", "arguments": {}})
+        self.assertTrue(result.structured_content["ok"])
+        self.assertEqual(result.structured_content["content"], [
+            {"type": "image", "mimeType": "image/png", "data": "aW1hZ2U="},
+            {"type": "resource", "resource": {
+                "uri": "file:///preview.png", "mimeType": "image/png", "blob": "cHJldmlldw=="}},
+        ])
+
     async def test_local_streamable_http_token_and_origin(self):
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
