@@ -108,7 +108,7 @@ class ReferenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             red, blue, reference = (root / name for name in ("red.mp4", "blue.mp4", "reference.mov"))
-            broken_reference = root / "reference-untrimmed.mp4"
+            shifted_reference = root / "reference-shifted.mov"
 
             def ffmpeg(*args):
                 subprocess.run([FFMPEG, "-v", "error", "-nostdin", *args], check=True, capture_output=True, timeout=30)
@@ -121,8 +121,8 @@ class ReferenceTests(unittest.TestCase):
                    "[1:a]atrim=end_sample=48000,asetpts=N/SR/TB[a1];"
                    "[0:v][a0][1:v][a1]concat=n=2:v=1:a=1[v][a]",
                    "-map", "[v]", "-map", "[a]", "-c:v", "mpeg4", "-c:a", "pcm_s16le", str(reference))
-            ffmpeg("-i", str(red), "-i", str(blue), "-filter_complex", "concat=n=2:v=1:a=1[v][a]",
-                   "-map", "[v]", "-map", "[a]", "-c:v", "mpeg4", "-c:a", "aac", str(broken_reference))
+            ffmpeg("-i", str(reference), "-af", "adelay=1776S:all=1,atrim=end_sample=96000",
+                   "-c:v", "copy", "-c:a", "pcm_s16le", str(shifted_reference))
             report = analyze(FFMPEG, FFPROBE, reference, [red, blue])
             self.assertEqual([(shot["startFrame"], shot["endFrame"]) for shot in report["inferred"]["shots"]],
                              [(0, 24), (24, 48)])
@@ -143,5 +143,5 @@ class ReferenceTests(unittest.TestCase):
             self.assertEqual((wrong["video"]["referenceFrames"], wrong["video"]["candidateFrames"]), (48, 24))
             self.assertGreater(wrong["video"]["overlapMeanRgbError"], 100)
             self.assertGreater(wrong["audio"]["overlapRmseFullScale"], 0.05)
-            shifted = compare(FFMPEG, FFPROBE, broken_reference, reference)
+            shifted = compare(FFMPEG, FFPROBE, shifted_reference, reference)
             self.assertGreater(shifted["audio"]["overlapRmseFullScale"], 0.05)
