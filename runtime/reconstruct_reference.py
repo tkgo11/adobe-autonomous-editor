@@ -22,6 +22,9 @@ from media_evidence import LOCAL_INPUT, first_stream, probe_media, stream_map, w
 from platform_support import find_adobe_tool
 from produce_multicut import MAX_SEGMENTS, MAX_SOURCES, load_edit_spec, normalize_spec, resolve_sources
 from produce_single_camera import checked_directory
+from reference_grade import fit_shots, native_levels
+from reference_audio import infer_stem_mix
+from semantic_footage import semantic_matches
 from toolchain import restore_job_media_path
 
 
@@ -237,7 +240,7 @@ def observation(path, info):
             "height": video.get("height"), "streams": streams}
 
 
-def analyze(ffmpeg, ffprobe, reference, sources, cut_threshold=42, match_threshold=10):
+def analyze(ffmpeg, ffprobe, reference, sources, cut_threshold=42, match_threshold=10, *, semantic=None):
     if len(sources) > MAX_SOURCES:
         raise ValueError(f"At most {MAX_SOURCES} sources are supported")
     reference, info = local_media(ffprobe, reference)
@@ -249,6 +252,7 @@ def analyze(ffmpeg, ffprobe, reference, sources, cut_threshold=42, match_thresho
     frames = signature_frames(ffmpeg, reference, video, rate)
     indexed = defaultdict(list)
     source_details = []
+    source_counts = []
     total_source_frames = 0
     for source_id, source in enumerate(sources):
         path, details = local_media(ffprobe, source)
@@ -263,6 +267,7 @@ def analyze(ffmpeg, ffprobe, reference, sources, cut_threshold=42, match_thresho
             raise ValueError(f"Source changed during analysis: {path}")
         fingerprint["hasAudio"] = first_stream(details, "audio") is not None
         source_details.append(fingerprint)
+        source_counts.append(len(source_frames))
         for ordinal, frame in enumerate(source_frames):
             indexed[color_bin(frame)].append((ordinal, source_id, source_frames))
     budget = [MAX_SEARCH_COMPARISONS]
@@ -287,21 +292,37 @@ def analyze(ffmpeg, ffprobe, reference, sources, cut_threshold=42, match_thresho
         shots.append(shot)
     if sha256_file(reference) != observed["sha256"]:
         raise ValueError("Reference changed during analysis")
-    return {"version": 1, "observed": {"reference": observed, "sources": source_details},
+    report = {"version": 1, "observed": {"reference": observed, "sources": source_details},
             "analysisGrid": {"rate": str(rate), "frames": len(frames), "sampling": "constant_rate_from_video_time_zero"},
             "inferred": {"shots": shots, "cutThresholdRgb": cut_threshold, "matchThresholdRgb": match_threshold},
-            "limitations": ["Hard-cut candidates and direct 1x contiguous source matches only; flashes and similar cuts can be misclassified.",
+            "limitations": ["The direct pass uses hard-cut candidates and contiguous 1x source matches; flashes and similar cuts can be misclassified.",
                             "Source evidence can recover one missed cut per unmatched coarse span with at least four frames on each side.",
                             "Lens, framing transforms, transitions, graphics, color grades, VFX, audio edits and native effect settings require independent inspection.",
                             "Variable-rate input is analyzed on the reported average-rate grid; inferred source offsets are not original packet timestamps."]}
+    if semantic is not None:
+        report["inferred"]["semanticSearch"] = semantic_matches(
+            decode, ffmpeg, observed, len(frames), list(zip(source_details, source_counts)), shots, rate, semantic)
+        report["limitations"].append(
+            "Semantic matches propose alternate 1x footage on a sampled grid. Cosine similarity does not certify "
+            "an identical take, exact action timing, camera geometry or final fidelity."
+        )
+    return report
 
 
-def cut_spec(report):
+def cut_spec(report, *, allow_semantic=False):
     shots = report["inferred"]["shots"]
-    if len(shots) > MAX_SEGMENTS or any(shot["sourceMatch"]["state"] != "MATCHED" for shot in shots):
+    matches = []
+    for shot in shots:
+        direct = shot["sourceMatch"]
+        alternative = shot.get("semanticMatch", {})
+        if direct["state"] == "MATCHED":
+            matches.append(direct)
+        elif allow_semantic and direct["state"] == "NO_MATCH" and alternative.get("state") == "SUBSTITUTE":
+            matches.append(alternative)
+    if len(shots) > MAX_SEGMENTS or len(matches) != len(shots):
         raise ValueError("A complete editable cut requires an unambiguous source for every shot within the segment limit")
     rate = Fraction(report["analysisGrid"]["rate"])
-    selected = sorted({shot["sourceMatch"]["source"] for shot in shots})
+    selected = sorted({match["source"] for match in matches})
     sources = []
     for index in selected:
         source = report["observed"]["sources"][index]
@@ -313,8 +334,7 @@ def cut_spec(report):
         sources.append({"path": source["path"]})
     source_indices = {old: new for new, old in enumerate(selected)}
     segments = []
-    for shot in shots:
-        match = shot["sourceMatch"]
+    for match in matches:
         segments.append({"source": source_indices[match["source"]], "startFrame": match["startFrame"],
                          "endFrame": match["endFrame"]})
     return normalize_spec({"version": 1, "name": "Reference reconstruction",
@@ -504,7 +524,7 @@ def resolve_audio_sources(document, spec_path):
 
 
 def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, extension, timeout, audio_plan=None,
-               *, input_hashes=None, bits_per_channel=8, working_space=""):
+               *, input_hashes=None, bits_per_channel=8, working_space="", grades=None):
     """Create a new job-owned AEP, render, reopen and independently compare."""
     job = job.resolve(strict=True)
     state_path = checked_directory(job / "plans") / "init_state.json"
@@ -570,6 +590,8 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
     for source in sorted({clip["source"] for clip in audio_clips or [] if clip["source"] >= len(sources)}):
         path = combined_sources[source]
         digest = sha256_file(path)
+        if input_hashes is not None and input_hashes.get(path) != digest:
+            raise ValueError(f"Audio source changed after analysis: {path}")
         if path.samefile(reference) or digest == reference_hash:
             raise ValueError("The reference itself cannot be used as source audio")
         source_rows[source] = (path, digest, True)
@@ -580,7 +602,7 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
         duration = len(audio_samples(ffmpeg, path, audio)) / AUDIO_RATE if audio else 0
         required_end = max(clip["sourceStartSeconds"] + clip["durationSeconds"]
                            for clip in audio_clips if clip["source"] == source)
-        if not audio or required_end > duration:
+        if not audio or required_end > duration + 1e-7:
             raise ValueError(f"Audio range exceeds available source audio: {path}")
     if (video.get("sample_aspect_ratio") not in {None, "N/A", "1:1"} or
             any(row.get("rotation") for row in video.get("side_data_list", []))):
@@ -626,7 +648,7 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
                 raise ValueError(f"Source changed before packaging: {path}")
             packaged[index] = copy
             actions.append({"op": "importFile", "path": str(copy), "name": name})
-        elapsed, expected = 0, []
+        elapsed, expected, grade_readbacks, grade_values = 0, [], [], []
         for index, row in enumerate(spec["segments"], 1):
             source, start, end = row["source"], row["startFrame"], row["endFrame"]
             name = f"Shot {index:03d}"
@@ -636,6 +658,11 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
             actions.extend([{"op": "addFootageLayer", "comp": comp, "name": name, "item": f"Source {source + 1}"},
                             {"op": "setLayerTiming", "comp": comp, "name": name, **timing},
                             {"op": "setLayerSwitches", "comp": comp, "name": name, "audioEnabled": has_audio}])
+            if grades and index in grades:
+                effect, readback = native_levels(comp, name, grades[index])
+                actions.extend(effect)
+                grade_readbacks.extend(readback)
+                grade_values.extend(row["value"] for row in effect[1:])
             expected.append({"name": name, "sourcePath": packaged[source], "audioEnabled": has_audio, **timing})
             elapsed += end - start
         for index, clip in enumerate(audio_clips or [], 1):
@@ -684,14 +711,25 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
                     raise ValueError(f"Native layer timing or source mismatch: {target['name']}")
 
         project_info = {"op": "projectInfo"}
-        built = execute("build", [*actions, {"op": "save"}, inspection, project_info])
-        prepared = built[-2]["composition"]
+        def verify_grades(rows):
+            if len(rows) != len(grade_values) or any(
+                not math.isclose(row["property"]["value"], expected, abs_tol=1e-5)
+                for row, expected in zip(rows, grade_values)
+            ):
+                raise ValueError("Levels values differed from the inferred grade")
+
+        built = execute("build", [*actions, {"op": "save"}, inspection, project_info, *grade_readbacks])
+        readback_index = len(actions) + 1
+        prepared = built[readback_index]["composition"]
+        verify_grades(built[readback_index + 2:])
         verify(prepared)
-        execute("render", [{"op": "queueRender", "comp": comp, "outputPath": str(render),
+        render_start = ([{"op": "openProject", "path": str(project)}]
+                        if os.environ.get("AAE_AFTERFX_DISPATCH") == "headless" else [])
+        execute("render", [*render_start, {"op": "queueRender", "comp": comp, "outputPath": str(render),
                             "outputModuleTemplate": output_template}, {"op": "renderQueueRender"},
                            {"op": "save"}, {"op": "closeProject"}])
         reopened_actions = execute("reopen", [{"op": "openProject", "path": str(project)}, inspection,
-                                              project_info, {"op": "closeProject"}])
+                                              project_info, *grade_readbacks, {"op": "closeProject"}])
         reopened = reopened_actions[1]["composition"]
         verify(reopened)
         if prepared != reopened:
@@ -699,7 +737,8 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
         reopened_color = reopened_actions[2]["color"]
         if not working_space and reopened_color["workingSpace"] == "None":
             reopened_color = {**reopened_color, "workingSpace": ""}
-        if reopened_color != color or reopened_actions[2]["color"] != built[-1]["color"]:
+        verify_grades(reopened_actions[3:-1])
+        if reopened_color != color or reopened_actions[2]["color"] != built[readback_index + 1]["color"]:
             raise ValueError("Native project color settings differ after reopening")
         metrics = compare(ffmpeg, ffprobe, reference, render)
         if metrics["observed"]["reference"]["sha256"] != reference_hash:
@@ -734,7 +773,7 @@ def publish_new(path, report):
         os.link(complete, path)
 
 
-def timing_repair(metrics, spec, source_details):
+def timing_repair(metrics, spec, source_details, audio_plan=None):
     """Propose one common shift for source audio when every sampled window agrees."""
     audio = metrics["audio"]
     layout = audio.get("channelLayout", {})
@@ -749,6 +788,21 @@ def timing_repair(metrics, spec, source_details):
     shift = Fraction(-sorted(lags)[len(lags) // 2], AUDIO_RATE)
     rate = Fraction(metrics["video"]["rate"])
     timeline_end = Fraction(metrics["video"]["referenceFrames"], 1) / rate
+    if audio_plan is not None:
+        moved = []
+        for clip in audio_plan["clips"]:
+            shifted_start = Fraction(str(clip["timelineStartSeconds"])) + shift
+            duration = Fraction(str(clip["durationSeconds"]))
+            start = max(Fraction(0), shifted_start)
+            end = min(timeline_end, shifted_start + duration)
+            if end <= start:
+                return None
+            moved.append({**clip, "timelineStartSeconds": float(start),
+                          "sourceStartSeconds": float(Fraction(str(clip["sourceStartSeconds"])) +
+                                                      start - shifted_start),
+                          "durationSeconds": float(end - start)})
+        return {"shiftSeconds": float(shift), "supportingWindows": len(windows),
+                "audioPlan": {**audio_plan, "clips": moved}}
     elapsed = Fraction(0)
     clips = []
     for row in spec["segments"]:
@@ -782,8 +836,26 @@ def fidelity_checks(metrics, max_frame_error, max_audio_error):
             "audioStructurePassed": bool(audio_structure), "worstChannelRmse": audio_error}
 
 
+def grade_repair(args, spec, candidate):
+    if args.working_space:
+        return {}, "REQUIRES_PROJECT_WITHOUT_WORKING_SPACE_CONVERSION"
+    ref_path, ref_info = local_media(args.ffprobe, args.reference)
+    output_path, output_info = local_media(args.ffprobe, candidate)
+    ref, output = first_stream(ref_info, "video"), first_stream(output_info, "video")
+    color_fields = ("color_transfer", "color_primaries", "color_space")
+    tags = tuple(ref.get(key) for key in color_fields)
+    if (tags not in {("bt709", "bt709", "bt709"), ("bt709", "smpte170m", "smpte170m")}
+            or tags != tuple(output.get(key) for key in color_fields)):
+        return {}, "REQUIRES_MATCHING_TAGGED_SDR"
+    rate = Fraction(ref["avg_frame_rate"])
+    durations = [segment["endFrame"] - segment["startFrame"] for segment in spec["segments"]]
+    grades = fit_shots(signature_frames(args.ffmpeg, ref_path, ref, rate),
+                      signature_frames(args.ffmpeg, output_path, output, rate), durations)
+    return grades, "PROPOSED" if grades else "INSUFFICIENT_COLOR_EVIDENCE"
+
+
 def reconstruct(args):
-    """Analyze, build an editable AEP and accept at most one measured timing repair."""
+    """Analyze, build an editable AEP and review bounded native repair attempts."""
     work = Path(tempfile.mkdtemp(prefix="reference-run-", dir=checked_directory(args.job_root / "plans")))
     report = {"ok": False, "status": "ANALYZING", "workspace": str(work), "attempts": [],
               "limits": {"maxFrameRgbError": args.max_frame_rgb_error, "maxAudioRmse": args.max_audio_rmse},
@@ -792,12 +864,12 @@ def reconstruct(args):
     write_json(evidence, report)
     try:
         analysis = analyze(args.ffmpeg, args.ffprobe, args.reference, args.source,
-                           args.cut_threshold, args.match_threshold)
+                           args.cut_threshold, args.match_threshold, semantic=semantic_options(args))
         analysis_path = work / "analysis.json"
         write_json(analysis_path, analysis)
         report["analysis"] = str(analysis_path)
         report["status"] = "CUT_UNRESOLVED"
-        spec = cut_spec(analysis)
+        spec = cut_spec(analysis, allow_semantic=getattr(args, "allow_semantic_substitutions", False))
         spec_path = work / "cut.json"
         write_json(spec_path, spec)
         report["cutSpec"] = str(spec_path)
@@ -806,14 +878,14 @@ def reconstruct(args):
         reference = analysis["observed"]["reference"]
         identities[Path(reference["path"])] = reference["sha256"]
 
-        def render(audio_plan=None):
+        def render(audio_plan=None, grades=None):
             report["status"] = "RENDERING"
             write_json(evidence, report)
             try:
                 receipt = native_cut(args.job_root, spec_path, args.reference, args.ffmpeg, args.ffprobe,
                                      args.output_template, args.extension, args.timeout, audio_plan,
                                      input_hashes=identities, bits_per_channel=args.bits_per_channel,
-                                     working_space=args.working_space)
+                                     working_space=args.working_space, grades=grades)
             except (OSError, ValueError, ArithmeticError, subprocess.SubprocessError) as exc:
                 receipt = {"ok": False, "status": "NATIVE_PREFLIGHT_FAILED", "error": str(exc)}
             attempt = {"native": receipt}
@@ -826,21 +898,61 @@ def reconstruct(args):
                                                                           args.max_audio_rmse))
             return attempt, metrics
 
-        baseline, metrics = render()
+        inferred_mix = None
+        if getattr(args, "audio_source", None):
+            report["status"] = "ANALYZING_STEMS"
+            write_json(evidence, report)
+            reference_path, reference_details = local_media(args.ffprobe, args.reference)
+            rate = Fraction(first_stream(reference_details, "video")["avg_frame_rate"])
+            duration = sum(segment["endFrame"] - segment["startFrame"] for segment in spec["segments"]) / rate
+            inferred_mix, mix_evidence, stem_hashes = infer_stem_mix(
+                args.ffmpeg, reference_path, first_stream(reference_details, "audio"), args.audio_source,
+                len(spec["sources"]), duration, AUDIO_RATE, lambda path: local_media(args.ffprobe, path),
+                audio_channel_samples, sha256_file,
+            )
+            if any(path in identities and identities[path] != digest for path, digest in stem_hashes.items()):
+                raise ValueError("A source changed between footage and stem analysis")
+            identities.update(stem_hashes)
+            write_json(work / "stem-analysis.json", mix_evidence)
+            report["stemAnalysis"] = str(work / "stem-analysis.json")
+            if inferred_mix is None:
+                report["status"] = "AUDIO_UNRESOLVED"
+                write_json(evidence, report)
+                return report
+
+        baseline, metrics = render(inferred_mix)
         chosen = baseline
-        if metrics is not None and baseline["videoPassed"] and not baseline["audioPassed"]:
-            repair = timing_repair(metrics, spec, source_details)
+        if metrics is not None and not baseline["videoPassed"] and getattr(args, "repair_grade", False):
+            candidate = baseline["native"]["render"]
+            grades, status = grade_repair(args, spec, candidate)
+            report["gradeCorrection"] = {"status": status, "shotControls": grades}
+            if grades:
+                graded, after = render(inferred_mix, grades)
+                before_errors = metrics["video"]["frameRgbErrors"]
+                if (after is not None and after["audio"] == metrics["audio"] and
+                        len(after["video"]["frameRgbErrors"]) == len(before_errors) and
+                        all(new <= old + 0.5 for old, new in zip(before_errors, after["video"]["frameRgbErrors"])) and
+                        after["video"]["overlapMaxRgbError"] < metrics["video"]["overlapMaxRgbError"]):
+                    chosen, metrics = graded, after
+                    report["gradeCorrection"]["status"] = "IMPROVED"
+                else:
+                    grades = None
+                    report["gradeCorrection"]["status"] = "REJECTED_BY_READBACK" if after else "NATIVE_RETRY_FAILED"
+        else:
+            grades = None
+        if metrics is not None and chosen["videoPassed"] and not chosen["audioPassed"]:
+            repair = timing_repair(metrics, spec, source_details, inferred_mix)
             if repair is None:
                 report["correction"] = {"status": "INSUFFICIENT_TIMING_EVIDENCE"}
             else:
                 report["correction"] = {"status": "PROPOSED", **repair}
-                retry, after = render(repair["audioPlan"])
+                retry, after = render(repair["audioPlan"], grades)
                 if (after is not None and retry["audioStructurePassed"] and retry["videoPassed"] and
                         after["video"]["frameRgbErrors"] == metrics["video"]["frameRgbErrors"] and
                         all(new["overlapRmseFullScale"] <= old["overlapRmseFullScale"]
                             for old, new in zip(metrics["audio"]["channelLayout"]["perChannel"],
                                                 after["audio"]["channelLayout"]["perChannel"])) and
-                        retry["worstChannelRmse"] < baseline["worstChannelRmse"]):
+                        retry["worstChannelRmse"] < chosen["worstChannelRmse"]):
                     chosen = retry
                     report["correction"]["status"] = "IMPROVED"
                 else:
@@ -855,6 +967,18 @@ def reconstruct(args):
         report.update(error=str(exc), status="CUT_UNRESOLVED" if report["status"] == "CUT_UNRESOLVED" else "FAILED")
     write_json(evidence, report)
     return report
+
+
+def semantic_options(args):
+    checkpoint = getattr(args, "semantic_checkpoint", None)
+    if checkpoint is None:
+        if getattr(args, "allow_semantic_substitutions", False):
+            raise ValueError("--allow-semantic-substitutions requires --semantic-checkpoint")
+        return None
+    if not 0 < args.semantic_min_similarity <= 1 or not 0 < args.semantic_min_margin <= 2:
+        raise ValueError("Semantic cosine thresholds must be in (0,1] for similarity and (0,2] for margin")
+    return {"checkpoint": checkpoint, "model": args.semantic_model,
+            "minimum": args.semantic_min_similarity, "margin": args.semantic_min_margin}
 
 
 def main():
@@ -875,13 +999,24 @@ def main():
     native.add_argument("reference", type=Path)
     native.add_argument("--cut-spec", type=Path, required=True)
     native.add_argument("--audio-plan", type=Path, help="Explicit source audio ranges, timeline positions and stereo dB gains")
-    loop = commands.add_parser("reconstruct-ae", help="Infer, render, inspect and attempt a measured audio correction")
+    loop = commands.add_parser("reconstruct-ae", help="Infer, render, inspect and attempt measured corrections")
     loop.add_argument("reference", type=Path)
     loop.add_argument("--source", type=Path, action="append", required=True)
+    loop.add_argument("--audio-source", type=Path, action="append",
+                      help="Stereo source stem to align and mix on a separate editable layer; repeat for each stem")
+    loop.add_argument("--repair-grade", action="store_true",
+                      help="Try a native per-shot Levels correction on matching tagged SDR material")
     loop.add_argument("--cut-threshold", type=float, default=42)
     loop.add_argument("--match-threshold", type=float, default=10)
     loop.add_argument("--max-frame-rgb-error", type=float, required=True)
     loop.add_argument("--max-audio-rmse", type=float, required=True)
+    for command in (analysis, loop):
+        command.add_argument("--semantic-checkpoint", type=Path, help="Local OpenCLIP .safetensors weights")
+        command.add_argument("--semantic-model", default="ViT-B-32")
+        command.add_argument("--semantic-min-similarity", type=float, default=0.82)
+        command.add_argument("--semantic-min-margin", type=float, default=0.03)
+        command.add_argument("--allow-semantic-substitutions", action="store_true",
+                             help="Allow qualified alternate footage in an editable cut")
     for command in (native, loop):
         command.add_argument("--job-root", type=Path, required=True)
         command.add_argument("--output-template", required=True)
@@ -921,10 +1056,11 @@ def main():
             print(json.dumps({"ok": report["ok"], "status": report["status"], "report": str(args.out)}))
             return 0 if report["ok"] else 2
         if args.command == "analyze":
-            report = analyze(args.ffmpeg, args.ffprobe, args.reference, args.source, args.cut_threshold, args.match_threshold)
+            report = analyze(args.ffmpeg, args.ffprobe, args.reference, args.source,
+                             args.cut_threshold, args.match_threshold, semantic=semantic_options(args))
             publish_new(args.out, report)
             if args.cut_spec:
-                publish_new(args.cut_spec, cut_spec(report))
+                publish_new(args.cut_spec, cut_spec(report, allow_semantic=args.allow_semantic_substitutions))
         else:
             report = compare(args.ffmpeg, args.ffprobe, args.reference, args.candidate)
             publish_new(args.out, report)

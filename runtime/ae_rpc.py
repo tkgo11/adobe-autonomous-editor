@@ -6,7 +6,7 @@ not expressible here, the parent skill may generate a reviewed one-off JSX or us
 UI fallback, then verify the rendered result.
 """
 from __future__ import annotations
-import argparse, json, math, platform, re, subprocess, tempfile, time, uuid
+import argparse, json, math, os, platform, re, subprocess, tempfile, time, uuid
 from pathlib import Path, PurePosixPath
 
 JS_RUNTIME = r'''
@@ -287,7 +287,8 @@ JS_RUNTIME = r'''
     return v;
   }
   function equalValue(a,b){
-    if(typeof a==="number"&&typeof b==="number")return Math.abs(a-b)<=0.00001;
+    // Native coordinates may be rounded to single precision even though JSX uses doubles.
+    if(typeof a==="number"&&typeof b==="number")return Math.abs(a-b)<=Math.max(0.00001,Math.abs(b)*0.000000059604644775390625);
     if(a instanceof Array&&b instanceof Array){
       if(a.length!==b.length)return false;
       for(var i=0;i<a.length;i++)if(!equalValue(a[i],b[i]))return false;
@@ -401,7 +402,8 @@ JS_RUNTIME = r'''
     var queue=app.project.renderQueue, pending=[], paths={}, i,j;
     for(i=1;i<=queue.numItems;i++){
       var rq=queue.item(i);
-      if(!rq.render&&rq.status!==RQItemStatus.QUEUED)continue;
+      // After Effects may leave the render flag set on completed saved items.
+      if(rq.status===RQItemStatus.DONE||(!rq.render&&rq.status!==RQItemStatus.QUEUED))continue;
       selectQueueItem(i);
       if(rq.status!==RQItemStatus.QUEUED)throw new Error("Job render item is not ready");
       var outputs=[];
@@ -571,7 +573,13 @@ JS_RUNTIME = r'''
       case "addSolidLayer": c=comp(a.comp); l=c.layers.addSolid(a.color||[1,1,1],a.name||"Solid",Number(a.width||c.width),Number(a.height||c.height),Number(a.pixelAspect||1),Number(a.duration||c.duration));break;
       case "addNullLayer": c=comp(a.comp); l=c.layers.addNull(Number(a.duration||c.duration)); if(a.name)l.name=a.name;break;
       case "addShapeLayer": c=comp(a.comp); l=c.layers.addShape(); if(a.name)l.name=a.name;break;
-      case "addCamera": c=comp(a.comp); l=c.layers.addCamera(a.name||"Camera",a.center||[c.width/2,c.height/2]);break;
+      case "addCamera":
+        c=comp(a.comp);l=c.layers.addCamera(a.name||"Camera",a.center||[c.width/2,c.height/2]);
+        if(a.oneNode===true){
+          l.autoOrient=AutoOrientType.NO_AUTO_ORIENT;
+          if(l.autoOrient!==AutoOrientType.NO_AUTO_ORIENT)throw new Error("One-node camera readback mismatch");
+        }
+        break;
       case "addLight": c=comp(a.comp); l=c.layers.addLight(a.name||"Light",a.center||[c.width/2,c.height/2]);break;
       case "setLayerTiming": c=comp(a.comp);l=layer(c,a);if(a.startTime!==undefined)l.startTime=Number(a.startTime);if(a.inPoint!==undefined)l.inPoint=Number(a.inPoint);if(a.outPoint!==undefined)l.outPoint=Number(a.outPoint);if(a.stretch!==undefined)l.stretch=Number(a.stretch);break;
       case "setTransform": c=comp(a.comp);l=layer(c,a);setTransform(l,a);break;
@@ -618,7 +626,7 @@ JS_RUNTIME = r'''
         if(a.shutterPhase!==undefined){c.shutterPhase=a.shutterPhase;if(c.shutterPhase!==a.shutterPhase)throw new Error("Shutter phase readback mismatch");}
         break;
       case "addMarker": c=comp(a.comp);l=layer(c,a);p=l.property("ADBE Marker");var mv=new MarkerValue(a.comment||"");if(a.chapter)mv.chapter=a.chapter;if(a.url)mv.url=a.url;p.setValueAtTime(Number(a.time),mv);break;
-      case "addEffect": c=comp(a.comp);l=layer(c,a);e=l.property("ADBE Effect Parade").addProperty(a.matchName);if(a.name)e.name=a.name;break;
+      case "addEffect": c=comp(a.comp);l=layer(c,a);e=l.property("ADBE Effect Parade").addProperty(a.matchName);if(a.effectName||a.name)e.name=a.effectName||a.name;break;
       case "setEffectProperty":
         c=comp(a.comp);l=layer(c,a);var fx=l.property("ADBE Effect Parade");
         e=propertySelection(fx,a.effectIndex===undefined?a.effectName:Number(a.effectIndex),"effect",a.effectName);
@@ -729,6 +737,12 @@ def _prepare_plan(plan: dict, *, allow_menu_commands: bool = False) -> dict:
             raise ValueError(f"Unsupported AE action: {op}")
         if op == "projectInfo" and "includeColorProfiles" in action and type(action["includeColorProfiles"]) is not bool:
             raise ValueError("includeColorProfiles must be boolean")
+        if op == "addCamera" and "oneNode" in action and type(action["oneNode"]) is not bool:
+            raise ValueError("oneNode must be boolean")
+        if op == "addEffect" and "effectName" in action and (
+            not isinstance(action["effectName"], str) or not action["effectName"].strip()
+        ):
+            raise ValueError("effectName must be a nonempty string")
         if op == "setProjectColor":
             if not {"workingSpace", "bitsPerChannel", "linearizeWorkingSpace", "linearBlending"} & action.keys():
                 raise ValueError("setProjectColor requires at least one color setting")
@@ -823,7 +837,16 @@ def compile_jsx(plan: dict, result_file: Path, *, allow_menu_commands: bool = Fa
     return _compiled_script(prepared, result_file, uuid.uuid4().hex)
 
 
-def dispatch_command(afterfx: str, jsx_path: Path, *, system: str) -> list[str]:
+def dispatch_command(afterfx: str, jsx_path: Path, *, system: str, mode: str = "desktop") -> list[str]:
+    if mode not in {"desktop", "headless"}:
+        raise ValueError("AAE_AFTERFX_DISPATCH must be desktop or headless")
+    if mode == "headless":
+        if system != "Windows":
+            raise ValueError("The After Effects console dispatcher requires Windows")
+        console = Path(afterfx).with_suffix(".com")
+        if not console.is_file():
+            raise ValueError(f"After Effects console launcher not found: {console}")
+        return [str(console), "-noui", "-m", "-r", str(jsx_path.resolve())]
     if system == "Windows":
         return [afterfx, "-r", str(jsx_path.resolve())]
     if system == "Darwin":
@@ -866,7 +889,8 @@ def dispatch(afterfx: str, jsx_path: Path, result_path: Path, timeout: float, *,
         with tempfile.TemporaryDirectory(prefix="aae-ae-dispatch-", ignore_cleanup_errors=True) as directory:
             immutable_script = Path(directory).resolve() / "dispatch.jsx"
             immutable_script.write_text(jsx, encoding="utf-8")
-            command = dispatch_command(afterfx, immutable_script, system=platform.system())
+            command = dispatch_command(afterfx, immutable_script, system=platform.system(),
+                                       mode=os.environ.get("AAE_AFTERFX_DISPATCH", "desktop"))
             process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return wait_for_result(process, result_path, plan, execution_id, timeout, failure)
     except (OSError, ValueError) as exc:

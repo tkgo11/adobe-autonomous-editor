@@ -8031,7 +8031,7 @@
       "version": 1,
       "application": "After Effects",
       "category": "workflow",
-      "name": "Reference reconstruction with measured audio timing correction",
+      "name": "Reference reconstruction with bounded render-review-repair",
       "supported_application_versions": {},
       "operating_systems": [
         "Windows",
@@ -8078,7 +8078,450 @@
         "docs/audit/windows-production-verification.md"
       ],
       "remaining_limitations": [
-        "Direct source matching and one corroborated audio timing correction. Creative review is separate."
+        "One supported SDR grade retry and one corroborated audio timing correction. Creative review is separate."
+      ]
+    },
+    {
+      "id": "cinematic.headless-dispatch",
+      "version": 1,
+      "application": "After Effects",
+      "category": "host",
+      "name": "Isolated Windows console JSX dispatch",
+      "supported_application_versions": {
+        "tested": [
+          "Windows AE 27.0.1x10"
+        ]
+      },
+      "operating_systems": [
+        "Windows"
+      ],
+      "dependencies": [
+        "Local media and scenario-specific native host or analysis engine"
+      ],
+      "permissions": [
+        "Authorized local inputs and output paths"
+      ],
+      "native_api_references": [],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/ae_rpc.py"
+      ],
+      "input_schema": {
+        "contract_reference": "runtime/ae_rpc.py"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "preconditions": [
+        "Scenario-specific inputs"
+      ],
+      "expected_state_changes": [
+        "Isolated Windows console JSX dispatch"
+      ],
+      "verification_strategy": "Create, render, save and reopen through AfterFX.com 27.0.1x10",
+      "recovery_strategy": "Inspect preserved evidence before retrying with an adjusted input or native template",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_HOST_SCOPED",
+      "evidence": [
+        "docs/audit/windows-production-verification.md"
+      ],
+      "remaining_limitations": [
+        "Windows console launcher only. Some menu and plugin functions require the desktop host."
+      ]
+    },
+    {
+      "id": "cinematic.native-project-render",
+      "version": 1,
+      "application": "After Effects",
+      "category": "rendering",
+      "name": "Independent aerender of an existing native project",
+      "supported_application_versions": {
+        "tested": [
+          "Windows AE 27.0.1x10"
+        ]
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Local media and scenario-specific native host or analysis engine"
+      ],
+      "permissions": [
+        "Authorized local inputs and output paths"
+      ],
+      "native_api_references": [],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/aerender_project.py"
+      ],
+      "input_schema": {
+        "contract_reference": "runtime/aerender_project.py"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "preconditions": [
+        "Scenario-specific inputs"
+      ],
+      "expected_state_changes": [
+        "Independent aerender of an existing native project"
+      ],
+      "verification_strategy": "Decode the exact requested artifact and verify AEP hash, raster, rate and frames",
+      "recovery_strategy": "Inspect preserved evidence before retrying with an adjusted input or native template",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_HOST_SCOPED",
+      "evidence": [
+        "docs/audit/windows-production-verification.md"
+      ],
+      "remaining_limitations": [
+        "Single-file composition render with an explicit installed output module."
+      ]
+    },
+    {
+      "id": "cinematic.semantic-footage",
+      "version": 1,
+      "application": "Media intelligence",
+      "category": "analysis",
+      "name": "Temporal semantic footage search",
+      "supported_application_versions": {},
+      "operating_systems": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Local media and scenario-specific native host or analysis engine"
+      ],
+      "permissions": [
+        "Authorized local inputs and output paths"
+      ],
+      "native_api_references": [],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/semantic_footage.py"
+      ],
+      "input_schema": {
+        "contract_reference": "runtime/semantic_footage.py"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "preconditions": [
+        "Scenario-specific inputs"
+      ],
+      "expected_state_changes": [
+        "Temporal semantic footage search"
+      ],
+      "verification_strategy": "Local OpenCLIP model, ordered range selection and downstream render fidelity gate",
+      "recovery_strategy": "Inspect preserved evidence before retrying with an adjusted input or native template",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_MODEL_SCOPED",
+      "evidence": [
+        "docs/audit/windows-production-verification.md"
+      ],
+      "remaining_limitations": [
+        "Supplied raster- and rate-compatible footage, sampled same-speed ranges. No arbitrary action or choreography reconstruction."
+      ]
+    },
+    {
+      "id": "cinematic.stereo-stem-mix",
+      "version": 1,
+      "application": "After Effects",
+      "category": "audio",
+      "name": "Supplied stereo stem placement and gain inference",
+      "supported_application_versions": {
+        "tested": [
+          "Windows AE 27.0.1x10"
+        ]
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Local media and scenario-specific native host or analysis engine"
+      ],
+      "permissions": [
+        "Authorized local inputs and output paths"
+      ],
+      "native_api_references": [],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/reference_audio.py"
+      ],
+      "input_schema": {
+        "contract_reference": "runtime/reference_audio.py"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "preconditions": [
+        "Scenario-specific inputs"
+      ],
+      "expected_state_changes": [
+        "Supplied stereo stem placement and gain inference"
+      ],
+      "verification_strategy": "Reopen editable stem layers and compare independently decoded stereo",
+      "recovery_strategy": "Inspect preserved evidence before retrying with an adjusted input or native template",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_HOST_SCOPED",
+      "evidence": [
+        "docs/audit/windows-production-verification.md"
+      ],
+      "remaining_limitations": [
+        "Contiguous same-speed supplied stereo stems and static faders. No blind separation, signal processing or automation curves."
+      ]
+    },
+    {
+      "id": "cinematic.keylight-composite",
+      "version": 1,
+      "application": "After Effects",
+      "category": "effects",
+      "name": "Screen-color inference, editable Keylight and matte retry",
+      "supported_application_versions": {
+        "tested": [
+          "Windows AE 27.0.1x10"
+        ]
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Local media and scenario-specific native host or analysis engine"
+      ],
+      "permissions": [
+        "Authorized local inputs and output paths"
+      ],
+      "native_api_references": [],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/composite_green_screen.py"
+      ],
+      "input_schema": {
+        "contract_reference": "runtime/composite_green_screen.py"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "preconditions": [
+        "Scenario-specific inputs"
+      ],
+      "expected_state_changes": [
+        "Screen-color inference, editable Keylight and matte retry"
+      ],
+      "verification_strategy": "Check alpha, protected foreground and background regions and reopened controls",
+      "recovery_strategy": "Inspect preserved evidence before retrying with an adjusted input or native template",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_HOST_SCOPED",
+      "evidence": [
+        "docs/audit/windows-production-verification.md"
+      ],
+      "remaining_limitations": [
+        "SDR green screen and matched plates. Edge quality, illumination, light wrap, shadows and reflections require further work."
+      ]
+    },
+    {
+      "id": "cinematic.clean-plate-roto",
+      "version": 1,
+      "application": "After Effects",
+      "category": "effects",
+      "name": "Editable frame-keyed single-subject clean-plate masks",
+      "supported_application_versions": {
+        "tested": [
+          "Windows AE 27.0.1x10"
+        ]
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Local media and scenario-specific native host or analysis engine"
+      ],
+      "permissions": [
+        "Authorized local inputs and output paths"
+      ],
+      "native_api_references": [],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/clean_plate_roto.py"
+      ],
+      "input_schema": {
+        "contract_reference": "runtime/clean_plate_roto.py"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "preconditions": [
+        "Scenario-specific inputs"
+      ],
+      "expected_state_changes": [
+        "Editable frame-keyed single-subject clean-plate masks"
+      ],
+      "verification_strategy": "Verify frame keys after reopening and inspect the decoded matte",
+      "recovery_strategy": "Inspect preserved evidence before retrying with an adjusted input or native template",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_HOST_SCOPED",
+      "evidence": [
+        "docs/audit/windows-production-verification.md"
+      ],
+      "remaining_limitations": [
+        "Locked-off, registered plate with one distinguishable solid silhouette. No hair, motion blur, or semantic roto."
+      ]
+    },
+    {
+      "id": "cinematic.motion-tracking",
+      "version": 1,
+      "application": "After Effects",
+      "category": "animation",
+      "name": "Anchor-based 2D, planar and calibrated 3D tracking",
+      "supported_application_versions": {
+        "tested": [
+          "Windows AE 27.0.1x10"
+        ]
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Local media and scenario-specific native host or analysis engine"
+      ],
+      "permissions": [
+        "Authorized local inputs and output paths"
+      ],
+      "native_api_references": [],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/track_motion.py"
+      ],
+      "input_schema": {
+        "contract_reference": "runtime/track_motion.py"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "preconditions": [
+        "Scenario-specific inputs"
+      ],
+      "expected_state_changes": [
+        "Anchor-based 2D, planar and calibrated 3D tracking"
+      ],
+      "verification_strategy": "Reopen Corner Pin or camera keyframes across measured spans and preserve occluded gaps",
+      "recovery_strategy": "Inspect preserved evidence before retrying with an adjusted input or native template",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_HOST_SCOPED",
+      "evidence": [
+        "docs/audit/windows-production-verification.md"
+      ],
+      "remaining_limitations": [
+        "Textured target or rigid scene. Camera uses known intrinsics and relative scale. No general object recognition or Mocha AE integration."
+      ]
+    },
+    {
+      "id": "cinematic.checkerboard-lens",
+      "version": 1,
+      "application": "Media intelligence",
+      "category": "analysis",
+      "name": "Video checkerboard lens calibration",
+      "supported_application_versions": {},
+      "operating_systems": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Local media and scenario-specific native host or analysis engine"
+      ],
+      "permissions": [
+        "Authorized local inputs and output paths"
+      ],
+      "native_api_references": [],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/calibrate_lens.py"
+      ],
+      "input_schema": {
+        "contract_reference": "runtime/calibrate_lens.py"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "preconditions": [
+        "Scenario-specific inputs"
+      ],
+      "expected_state_changes": [
+        "Video checkerboard lens calibration"
+      ],
+      "verification_strategy": "Measure unseen board corners on held-out views",
+      "recovery_strategy": "Inspect preserved evidence before retrying with an adjusted input or native template",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_ANALYSIS_SCOPED",
+      "evidence": [
+        "docs/audit/windows-production-verification.md"
+      ],
+      "remaining_limitations": [
+        "Known board and varied views. Unknown production footage alone cannot provide this calibration."
+      ]
+    },
+    {
+      "id": "cinematic.shot-grade",
+      "version": 1,
+      "application": "After Effects",
+      "category": "effects",
+      "name": "Aligned SDR shot matching with editable Levels",
+      "supported_application_versions": {
+        "tested": [
+          "Windows AE 27.0.1x10"
+        ]
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Local media and scenario-specific native host or analysis engine"
+      ],
+      "permissions": [
+        "Authorized local inputs and output paths"
+      ],
+      "native_api_references": [],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/reference_grade.py"
+      ],
+      "input_schema": {
+        "contract_reference": "runtime/reference_grade.py"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "preconditions": [
+        "Scenario-specific inputs"
+      ],
+      "expected_state_changes": [
+        "Aligned SDR shot matching with editable Levels"
+      ],
+      "verification_strategy": "Fit a held-out sample and require a decoded, non-regressing native retry",
+      "recovery_strategy": "Inspect preserved evidence before retrying with an adjusted input or native template",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_HOST_SCOPED",
+      "evidence": [
+        "docs/audit/windows-production-verification.md"
+      ],
+      "remaining_limitations": [
+        "Supported SDR color tags and bounded per-channel tone correction. No creative or HDR mastering."
       ]
     },
     {
