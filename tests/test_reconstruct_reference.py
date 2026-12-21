@@ -7,10 +7,29 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runtime"))
-from reconstruct_reference import analyze, audio_alignment_windows, compare, cut_spec, native_audio_plan, resolve_audio_sources
+from reconstruct_reference import (
+    analyze, audio_alignment_windows, compare, cut_spec, decoded_frame_count, fidelity_checks, local_media,
+    native_audio_plan, resolve_audio_sources, timing_repair,
+)
+from media_evidence import first_stream
 
 
 class AudioAlignmentTests(unittest.TestCase):
+    def test_shared_offset_proposal_clamps_ranges_and_rejects_ambiguity(self):
+        source = Path("source.mov")
+        spec = {"sources": [{"path": str(source)}],
+                "segments": [{"source": 0, "startFrame": 0, "endFrame": 48}]}
+        window = {"state": "LOCAL_BEST", "correlation": 0.99, "candidateLagSamples": -320}
+        metrics = {"video": {"rate": "24", "referenceFrames": 48}, "audio": {
+            "channelLayout": {"referenceChannels": 2, "candidateChannels": 2},
+            "alignmentHypotheses": {"windows": [window.copy(), window.copy()]}}}
+        sources = {source: {"hasAudio": True}}
+        result = timing_repair(metrics, spec, sources)
+        self.assertEqual(result["audioPlan"]["clips"], [
+            {"source": 0, "sourceStartSeconds": 0, "timelineStartSeconds": 0.04, "durationSeconds": 1.96}])
+        metrics["audio"]["alignmentHypotheses"]["windows"][1]["state"] = "AMBIGUOUS"
+        self.assertIsNone(timing_repair(metrics, spec, sources))
+
     def test_separate_audio_assets_resolve_relative_to_cut_and_validate_source_indices(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -117,6 +136,10 @@ class ReferenceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 analyze(FFMPEG, FFPROBE, reference, [reference])
             wrong = compare(FFMPEG, FFPROBE, reference, blue)
+            _, metadata = local_media(FFPROBE, blue)
+            self.assertEqual(decoded_frame_count(FFPROBE, blue, first_stream(metadata, "video")), 24)
+            self.assertFalse(fidelity_checks(wrong, 255, 2)["videoPassed"])
+            self.assertFalse(fidelity_checks(wrong, 255, 2)["audioPassed"])
             self.assertEqual((wrong["video"]["referenceFrames"], wrong["video"]["candidateFrames"]), (48, 24))
             self.assertGreater(wrong["video"]["overlapMeanRgbError"], 100)
             self.assertGreater(wrong["audio"]["overlapRmseFullScale"], 0.05)

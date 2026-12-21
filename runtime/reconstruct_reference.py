@@ -32,6 +32,7 @@ AUDIO_RATE = 8000
 BIN_WIDTH = 16
 MAX_CANDIDATES = 4096
 MAX_SEARCH_COMPARISONS = 250_000
+MIN_RECOVERED_SHOT_FRAMES = 4
 
 
 def local_media(ffprobe, raw):
@@ -64,6 +65,17 @@ def signature_frames(ffmpeg, path, stream, rate):
     return [view[i:i + SIGNATURE_SIZE] for i in range(0, len(view), SIGNATURE_SIZE)]
 
 
+def decoded_frame_count(ffprobe, path, stream):
+    result = subprocess.run([ffprobe, "-v", "error", *LOCAL_INPUT, "-select_streams", str(stream["index"]),
+                             "-count_frames", "-show_entries", "stream=nb_read_frames",
+                             "-of", "default=nw=1:nk=1", str(path)],
+                            check=True, capture_output=True, text=True, timeout=600)
+    count = result.stdout.strip()
+    if result.stderr.strip() or not count.isdecimal() or not 0 < int(count) <= MAX_FRAMES:
+        raise ValueError(f"Cannot verify decoded video frame count in {path}: {result.stderr.strip()[-2000:]}")
+    return int(count)
+
+
 def distance(left, right):
     return sum(abs(a - b) for a, b in zip(left, right)) / len(left)
 
@@ -71,6 +83,19 @@ def distance(left, right):
 def color_bin(frame):
     pixels = len(frame) // 3
     return tuple(sum(frame[channel::3]) // (pixels * BIN_WIDTH) for channel in range(3))
+
+
+def candidate_frames(frame, indexed, limit):
+    center = color_bin(frame)
+    radius = min(15, int(3 * limit // BIN_WIDTH) + 1)
+    nearby = product(*(range(max(0, value - radius), min(15, value + radius) + 1) for value in center))
+    for key in nearby:
+        # Mean absolute RGB error bounds the error between the channel means.
+        # Adjacent bins can touch, so their separation contributes zero.
+        minimum = BIN_WIDTH * sum(max(0, abs(wanted - actual) - 1)
+                                  for wanted, actual in zip(center, key))
+        if minimum <= 3 * limit:
+            yield from indexed.get(key, ())
 
 
 def shot_spans(frames, threshold):
@@ -87,23 +112,20 @@ def match_span(shot, indexed, limit, remaining):
     # Sample the middle, then check candidate offsets at the beginning/end as well.
     # A bounded search is reported as inconclusive rather than guessing among aliases.
     anchor = len(shot) // 2
-    center = color_bin(shot[anchor])
-    nearby = product(*(range(max(0, value - 1), min(15, value + 1) + 1) for value in center))
     candidates = []
     offsets = set([0, anchor, len(shot) - 1, len(shot) // 4, len(shot) * 3 // 4])
-    for key in nearby:
-        for ordinal, source_id, frames in indexed.get(key, ()):
-            start = ordinal - anchor
-            if start < 0 or start + len(shot) > len(frames):
-                continue
-            if remaining[0] < len(offsets):
-                return {"state": "SEARCH_LIMIT"}
-            remaining[0] -= len(offsets)
-            error = max(distance(shot[offset], frames[start + offset]) for offset in offsets)
-            if error <= limit:
-                candidates.append((error, source_id, start, frames))
-                if len(candidates) > MAX_CANDIDATES:
-                    return {"state": "AMBIGUOUS"}
+    for ordinal, source_id, frames in candidate_frames(shot[anchor], indexed, limit):
+        start = ordinal - anchor
+        if start < 0 or start + len(shot) > len(frames):
+            continue
+        if remaining[0] < len(offsets):
+            return {"state": "SEARCH_LIMIT"}
+        remaining[0] -= len(offsets)
+        error = max(distance(shot[offset], frames[start + offset]) for offset in offsets)
+        if error <= limit:
+            candidates.append((error, source_id, start, frames))
+            if len(candidates) > MAX_CANDIDATES:
+                return {"state": "AMBIGUOUS"}
     candidates.sort(key=lambda row: row[:3])
     best = None
     runner_up = math.inf
@@ -127,10 +149,86 @@ def match_span(shot, indexed, limit, remaining):
     return best or {"state": "NO_MATCH"}
 
 
+def anchored_boundaries(shot, indexed, limit, remaining, *, reverse):
+    """Find maximal contiguous source matches anchored at one end of the span."""
+    direction = -1 if reverse else 1
+    anchor = len(shot) - 1 if reverse else 0
+    boundaries = defaultdict(set)
+    for ordinal, source, frames in candidate_frames(shot[anchor], indexed, limit):
+        available = ordinal + 1 if reverse else len(frames) - ordinal
+        if available < MIN_RECOVERED_SHOT_FRAMES:
+            continue
+        length = 0
+        for offset in range(min(available, len(shot))):
+            if remaining[0] == 0:
+                return None
+            remaining[0] -= 1
+            if distance(shot[anchor + direction * offset], frames[ordinal + direction * offset]) > limit:
+                break
+            length += 1
+        boundary = len(shot) - length if reverse else length
+        if MIN_RECOVERED_SHOT_FRAMES <= boundary <= len(shot) - MIN_RECOVERED_SHOT_FRAMES:
+            boundaries[boundary].add((source, ordinal))
+    return boundaries
+
+
+def recover_cut(shot, indexed, limit, remaining):
+    """Recover one low-contrast cut when both source trajectories support the same frame."""
+    if len(shot) < 2 * MIN_RECOVERED_SHOT_FRAMES:
+        return None, "NO_MATCH"
+    left = anchored_boundaries(shot, indexed, limit, remaining, reverse=False)
+    if left is None:
+        return None, "SEARCH_LIMIT"
+    if not left:
+        return None, "NO_MATCH"
+    right = anchored_boundaries(shot, indexed, limit, remaining, reverse=True)
+    if right is None:
+        return None, "SEARCH_LIMIT"
+    recovered = None
+    for boundary in sorted(left.keys() & right.keys()):
+        before = match_span(shot[:boundary], indexed, limit, remaining)
+        after = match_span(shot[boundary:], indexed, limit, remaining)
+        states = {before["state"], after["state"]}
+        if "SEARCH_LIMIT" in states:
+            return None, "SEARCH_LIMIT"
+        if "NO_MATCH" in states:
+            continue
+        if "AMBIGUOUS" in states:
+            return None, "AMBIGUOUS"
+        if ((before["source"], before["startFrame"]) not in left[boundary] or
+                (after["source"], after["endFrame"] - 1) not in right[boundary]):
+            continue
+        if recovered is not None:
+            return None, "AMBIGUOUS"
+        recovered = boundary, before, after
+    return recovered, "MATCHED" if recovered else "NO_MATCH"
+
+
+def match_shots(frames, indexed, cut_threshold, match_threshold, budget):
+    # Spend the shared budget on the normal pass first. Recovery cannot hide a
+    # later coarse shot that the normal pass could already explain.
+    coarse = [
+        (start, end, delta, match_span(frames[start:end], indexed, match_threshold, budget))
+        for start, end, delta in shot_spans(frames, cut_threshold)
+    ]
+    for start, end, delta, match in coarse:
+        if match["state"] == "NO_MATCH":
+            recovered, state = recover_cut(frames[start:end], indexed, match_threshold, budget)
+            if recovered:
+                offset, before, after = recovered
+                boundary = start + offset
+                boundary_delta = distance(frames[boundary - 1], frames[boundary])
+                yield start, boundary, boundary_delta, before, "sourceEvidence"
+                yield boundary, end, delta, after, None
+                continue
+            match = {"state": state}
+        yield start, end, delta, match, None
+
+
 def observation(path, info):
     video = first_stream(info, "video") or {}
     streams = [{key: value for key, value in stream.items() if key in {
-        "index", "codec_type", "codec_name", "width", "height", "avg_frame_rate", "r_frame_rate",
+        "index", "codec_type", "codec_name", "pix_fmt", "bits_per_raw_sample", "width", "height", "avg_frame_rate", "r_frame_rate",
         "time_base", "start_time", "duration", "sample_rate", "channels", "channel_layout",
         "color_space", "color_primaries", "color_transfer", "color_range", "sample_aspect_ratio",
         "field_order", "side_data_list",
@@ -169,9 +267,11 @@ def analyze(ffmpeg, ffprobe, reference, sources, cut_threshold=42, match_thresho
             indexed[color_bin(frame)].append((ordinal, source_id, source_frames))
     budget = [MAX_SEARCH_COMPARISONS]
     shots = []
-    for start, end, delta in shot_spans(frames, cut_threshold):
-        match = match_span(frames[start:end], indexed, match_threshold, budget)
+    for start, end, delta, match, boundary_method in match_shots(
+            frames, indexed, cut_threshold, match_threshold, budget):
         shot = {"startFrame": start, "endFrame": end, "boundaryRgbDelta": delta, "sourceMatch": match}
+        if boundary_method:
+            shot["boundaryMethod"] = boundary_method
         if match["state"] != "MATCHED":
             shot["reshoot"] = {
                 "referenceTimeSeconds": [float(start / rate), float(end / rate)],
@@ -191,6 +291,7 @@ def analyze(ffmpeg, ffprobe, reference, sources, cut_threshold=42, match_thresho
             "analysisGrid": {"rate": str(rate), "frames": len(frames), "sampling": "constant_rate_from_video_time_zero"},
             "inferred": {"shots": shots, "cutThresholdRgb": cut_threshold, "matchThresholdRgb": match_threshold},
             "limitations": ["Hard-cut candidates and direct 1x contiguous source matches only; flashes and similar cuts can be misclassified.",
+                            "Source evidence can recover one missed cut per unmatched coarse span with at least four frames on each side.",
                             "Lens, framing transforms, transitions, graphics, color grades, VFX, audio edits and native effect settings require independent inspection.",
                             "Variable-rate input is analyzed on the reported average-rate grid; inferred source offsets are not original packet timestamps."]}
 
@@ -402,7 +503,8 @@ def resolve_audio_sources(document, spec_path):
     return resolved
 
 
-def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, extension, timeout, audio_plan=None):
+def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, extension, timeout, audio_plan=None,
+               *, input_hashes=None, bits_per_channel=8, working_space=""):
     """Create a new job-owned AEP, render, reopen and independently compare."""
     job = job.resolve(strict=True)
     state_path = checked_directory(job / "plans") / "init_state.json"
@@ -419,6 +521,8 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
         raise ValueError("No installed After Effects executable was discovered")
     reference, info = local_media(ffprobe, reference)
     reference_hash = sha256_file(reference)
+    if input_hashes is not None and input_hashes.get(reference) != reference_hash:
+        raise ValueError("Reference changed after analysis")
     video = first_stream(info, "video")
     rate = Fraction((video or {}).get("avg_frame_rate") or "0")
     if not 1 <= rate <= 99 or Fraction(video.get("r_frame_rate") or "0") != rate:
@@ -447,6 +551,8 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
         path, source_info = local_media(ffprobe, sources[index])
         source_video = first_stream(source_info, "video")
         digest = sha256_file(path)
+        if input_hashes is not None and input_hashes.get(path) != digest:
+            raise ValueError(f"Source changed after analysis: {path}")
         if path.samefile(reference) or digest == reference_hash:
             raise ValueError("The reference itself cannot be used as footage")
         if not source_video or any(Fraction(source_video.get(key) or "0") != rate for key in
@@ -505,9 +611,10 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
     try:
         comp = "Reference reconstruction"
         timeline_end = sum(row["endFrame"] - row["startFrame"] for row in spec["segments"])
+        color = {"workingSpace": working_space, "bitsPerChannel": bits_per_channel,
+                 "linearizeWorkingSpace": False, "linearBlending": False}
         actions = [{"op": "newProject"}, {"op": "saveAs", "path": str(project)},
-                   {"op": "setProjectColor", "workingSpace": "", "bitsPerChannel": 8,
-                    "linearizeWorkingSpace": False, "linearBlending": False},
+                   {"op": "setProjectColor", **color},
                    {"op": "createComp", "name": comp, "width": video["width"], "height": video["height"],
                     "fps": float(rate), "duration": seconds(timeline_end)}]
         packaged = {}
@@ -576,30 +683,40 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
                         any(abs(layer[key] - target[key]) >= seconds(0.25) for key in ("startTime", "inPoint", "outPoint"))):
                     raise ValueError(f"Native layer timing or source mismatch: {target['name']}")
 
-        prepared = execute("build", [*actions, {"op": "save"}, inspection])[-1]["composition"]
+        project_info = {"op": "projectInfo"}
+        built = execute("build", [*actions, {"op": "save"}, inspection, project_info])
+        prepared = built[-2]["composition"]
         verify(prepared)
         execute("render", [{"op": "queueRender", "comp": comp, "outputPath": str(render),
                             "outputModuleTemplate": output_template}, {"op": "renderQueueRender"},
                            {"op": "save"}, {"op": "closeProject"}])
-        reopened = execute("reopen", [{"op": "openProject", "path": str(project)}, inspection,
-                                      {"op": "closeProject"}])[1]["composition"]
+        reopened_actions = execute("reopen", [{"op": "openProject", "path": str(project)}, inspection,
+                                              project_info, {"op": "closeProject"}])
+        reopened = reopened_actions[1]["composition"]
         verify(reopened)
         if prepared != reopened:
             raise ValueError("Native composition readback changed after reopening")
+        reopened_color = reopened_actions[2]["color"]
+        if not working_space and reopened_color["workingSpace"] == "None":
+            reopened_color = {**reopened_color, "workingSpace": ""}
+        if reopened_color != color or reopened_actions[2]["color"] != built[-1]["color"]:
+            raise ValueError("Native project color settings differ after reopening")
         metrics = compare(ffmpeg, ffprobe, reference, render)
         if metrics["observed"]["reference"]["sha256"] != reference_hash:
             raise ValueError("Reference changed during production")
         write_json(work / "comparison.json", metrics)
         rendered = metrics["observed"]["candidate"]
         rendered_video = next(stream for stream in rendered["streams"] if stream["index"] == rendered["videoStream"])
-        if (metrics["video"]["candidateFrames"] != timeline_end or
+        actual_frames = decoded_frame_count(ffprobe, render, rendered_video)
+        if (actual_frames != timeline_end or metrics["video"]["candidateFrames"] != timeline_end or
                 (rendered["width"], rendered["height"]) != (video["width"], video["height"]) or
                 Fraction(rendered_video.get("avg_frame_rate") or "0") != rate or
                 (metrics["audio"]["referencePresent"] and not metrics["audio"]["candidatePresent"])):
             raise ValueError("Render frame count, raster, rate or audio presence differs; see comparison.json")
         receipt.update(ok=True, status="NATIVE_CUT_VERIFIED", comparison="MEASURED", project=str(project),
                        projectSha256=sha256_file(project), render=str(render),
-                       renderSha256=metrics["observed"]["candidate"]["sha256"])
+                       renderSha256=metrics["observed"]["candidate"]["sha256"], projectColor=reopened_color,
+                       decodedVideoFrames=actual_frames, renderedVideoStream=rendered_video)
     except (OSError, ValueError, RuntimeError, ArithmeticError, subprocess.SubprocessError) as exc:
         if receipt["status"] == "EXECUTING":
             receipt["status"] = "FAILED"
@@ -615,6 +732,129 @@ def publish_new(path, report):
         complete = Path(directory) / "evidence.json"
         write_json(complete, report)
         os.link(complete, path)
+
+
+def timing_repair(metrics, spec, source_details):
+    """Propose one common shift for source audio when every sampled window agrees."""
+    audio = metrics["audio"]
+    layout = audio.get("channelLayout", {})
+    if not layout or layout["referenceChannels"] != layout["candidateChannels"]:
+        return None
+    windows = audio.get("alignmentHypotheses", {}).get("windows", [])
+    if not windows or any(row["state"] != "LOCAL_BEST" or (row["correlation"] or 0) < 0.95 for row in windows):
+        return None
+    lags = [row["candidateLagSamples"] for row in windows]
+    if max(lags) - min(lags) > 1 or min(abs(lag) for lag in lags) < 2:
+        return None
+    shift = Fraction(-sorted(lags)[len(lags) // 2], AUDIO_RATE)
+    rate = Fraction(metrics["video"]["rate"])
+    timeline_end = Fraction(metrics["video"]["referenceFrames"], 1) / rate
+    elapsed = Fraction(0)
+    clips = []
+    for row in spec["segments"]:
+        duration = Fraction(row["endFrame"] - row["startFrame"], 1) / rate
+        shifted_start = elapsed + shift
+        start, end = max(Fraction(0), shifted_start), min(timeline_end, shifted_start + duration)
+        source = row["source"]
+        if end > start and source_details[Path(spec["sources"][source]["path"])]["hasAudio"]:
+            clips.append({"source": source, "sourceStartSeconds": float(row["startFrame"] / rate + start - shifted_start),
+                          "timelineStartSeconds": float(start), "durationSeconds": float(end - start)})
+        elapsed += duration
+    if clips:
+        return {"shiftSeconds": float(shift), "supportingWindows": len(windows),
+                "audioPlan": {"version": 1, "clips": clips}}
+    return None
+
+
+def fidelity_checks(metrics, max_frame_error, max_audio_error):
+    video, audio = metrics["video"], metrics["audio"]
+    layout = audio.get("channelLayout", {})
+    channels = layout.get("perChannel", [])
+    # At 8 kHz one sample represents the comparison's timestamp precision.
+    audio_structure = (audio["referencePresent"] == audio["candidatePresent"] and
+                       (not audio["referencePresent"] or
+                        (channels and layout["referenceChannels"] == layout["candidateChannels"] and
+                         all(abs(row["referenceSamples"] - row["candidateSamples"]) <= 1 for row in channels))))
+    audio_error = max((row["overlapRmseFullScale"] for row in channels), default=None)
+    return {"videoPassed": video["referenceFrames"] == video["candidateFrames"] and
+                           video["overlapMaxRgbError"] <= max_frame_error,
+            "audioPassed": bool(audio_structure and (audio_error is None or audio_error <= max_audio_error)),
+            "audioStructurePassed": bool(audio_structure), "worstChannelRmse": audio_error}
+
+
+def reconstruct(args):
+    """Analyze, build an editable AEP and accept at most one measured timing repair."""
+    work = Path(tempfile.mkdtemp(prefix="reference-run-", dir=checked_directory(args.job_root / "plans")))
+    report = {"ok": False, "status": "ANALYZING", "workspace": str(work), "attempts": [],
+              "limits": {"maxFrameRgbError": args.max_frame_rgb_error, "maxAudioRmse": args.max_audio_rmse},
+              "creativeReview": "NOT_RUN"}
+    evidence = work / "run.json"
+    write_json(evidence, report)
+    try:
+        analysis = analyze(args.ffmpeg, args.ffprobe, args.reference, args.source,
+                           args.cut_threshold, args.match_threshold)
+        analysis_path = work / "analysis.json"
+        write_json(analysis_path, analysis)
+        report["analysis"] = str(analysis_path)
+        report["status"] = "CUT_UNRESOLVED"
+        spec = cut_spec(analysis)
+        spec_path = work / "cut.json"
+        write_json(spec_path, spec)
+        report["cutSpec"] = str(spec_path)
+        source_details = {Path(row["path"]): row for row in analysis["observed"]["sources"]}
+        identities = {path: row["sha256"] for path, row in source_details.items()}
+        reference = analysis["observed"]["reference"]
+        identities[Path(reference["path"])] = reference["sha256"]
+
+        def render(audio_plan=None):
+            report["status"] = "RENDERING"
+            write_json(evidence, report)
+            try:
+                receipt = native_cut(args.job_root, spec_path, args.reference, args.ffmpeg, args.ffprobe,
+                                     args.output_template, args.extension, args.timeout, audio_plan,
+                                     input_hashes=identities, bits_per_channel=args.bits_per_channel,
+                                     working_space=args.working_space)
+            except (OSError, ValueError, ArithmeticError, subprocess.SubprocessError) as exc:
+                receipt = {"ok": False, "status": "NATIVE_PREFLIGHT_FAILED", "error": str(exc)}
+            attempt = {"native": receipt}
+            report["attempts"].append(attempt)
+            if not receipt["ok"]:
+                return attempt, None
+            metrics_path = Path(receipt["workspace"]) / "comparison.json"
+            metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+            attempt.update(comparison=str(metrics_path), **fidelity_checks(metrics, args.max_frame_rgb_error,
+                                                                          args.max_audio_rmse))
+            return attempt, metrics
+
+        baseline, metrics = render()
+        chosen = baseline
+        if metrics is not None and baseline["videoPassed"] and not baseline["audioPassed"]:
+            repair = timing_repair(metrics, spec, source_details)
+            if repair is None:
+                report["correction"] = {"status": "INSUFFICIENT_TIMING_EVIDENCE"}
+            else:
+                report["correction"] = {"status": "PROPOSED", **repair}
+                retry, after = render(repair["audioPlan"])
+                if (after is not None and retry["audioStructurePassed"] and retry["videoPassed"] and
+                        after["video"]["frameRgbErrors"] == metrics["video"]["frameRgbErrors"] and
+                        all(new["overlapRmseFullScale"] <= old["overlapRmseFullScale"]
+                            for old, new in zip(metrics["audio"]["channelLayout"]["perChannel"],
+                                                after["audio"]["channelLayout"]["perChannel"])) and
+                        retry["worstChannelRmse"] < baseline["worstChannelRmse"]):
+                    chosen = retry
+                    report["correction"]["status"] = "IMPROVED"
+                else:
+                    report["correction"]["status"] = "REJECTED_BY_READBACK" if after else "NATIVE_RETRY_FAILED"
+        if chosen["native"]["ok"]:
+            report["selectedAttempt"] = report["attempts"].index(chosen) + 1
+            report["ok"] = chosen["videoPassed"] and chosen["audioPassed"]
+            report["status"] = "FIDELITY_LIMITS_MET" if report["ok"] else "FIDELITY_LIMITS_UNMET"
+        else:
+            report["status"] = chosen["native"]["status"]
+    except (OSError, ValueError, RuntimeError, ArithmeticError, subprocess.SubprocessError) as exc:
+        report.update(error=str(exc), status="CUT_UNRESOLVED" if report["status"] == "CUT_UNRESOLVED" else "FAILED")
+    write_json(evidence, report)
+    return report
 
 
 def main():
@@ -633,23 +873,36 @@ def main():
     comparison.add_argument("candidate", type=Path)
     native = commands.add_parser("render-ae")
     native.add_argument("reference", type=Path)
-    native.add_argument("--job-root", type=Path, required=True)
     native.add_argument("--cut-spec", type=Path, required=True)
-    native.add_argument("--output-template", required=True)
-    native.add_argument("--extension", choices=(".avi", ".mov", ".mp4"), required=True)
-    native.add_argument("--timeout", type=float, default=600)
     native.add_argument("--audio-plan", type=Path, help="Explicit source audio ranges, timeline positions and stereo dB gains")
-    for command in (analysis, comparison):
+    loop = commands.add_parser("reconstruct-ae", help="Infer, render, inspect and attempt a measured audio correction")
+    loop.add_argument("reference", type=Path)
+    loop.add_argument("--source", type=Path, action="append", required=True)
+    loop.add_argument("--cut-threshold", type=float, default=42)
+    loop.add_argument("--match-threshold", type=float, default=10)
+    loop.add_argument("--max-frame-rgb-error", type=float, required=True)
+    loop.add_argument("--max-audio-rmse", type=float, required=True)
+    for command in (native, loop):
+        command.add_argument("--job-root", type=Path, required=True)
+        command.add_argument("--output-template", required=True)
+        command.add_argument("--extension", choices=(".avi", ".mov", ".mp4"), required=True)
+        command.add_argument("--timeout", type=float, default=600)
+        command.add_argument("--bits-per-channel", type=int, choices=(8, 16, 32), default=8)
+        command.add_argument("--working-space", default="", help="Exact native AE working color profile name")
+    for command in (analysis, comparison, loop):
         command.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     try:
-        if args.command == "render-ae":
+        if args.command in {"render-ae", "reconstruct-ae"}:
             if not math.isfinite(args.timeout) or not 0 < args.timeout <= 3600:
                 raise ValueError("After Effects timeout must be within (0,3600] seconds")
             restore_job_media_path(args.job_root / "analysis/environment.json")
-            receipt = native_cut(args.job_root, args.cut_spec, args.reference, args.ffmpeg or shutil.which("ffmpeg"),
-                                 args.ffprobe or shutil.which("ffprobe"), args.output_template, args.extension, args.timeout,
-                                 json.loads(args.audio_plan.read_text(encoding="utf-8")) if args.audio_plan else None)
+            args.ffmpeg, args.ffprobe = args.ffmpeg or shutil.which("ffmpeg"), args.ffprobe or shutil.which("ffprobe")
+        if args.command == "render-ae":
+            receipt = native_cut(args.job_root, args.cut_spec, args.reference, args.ffmpeg, args.ffprobe,
+                                 args.output_template, args.extension, args.timeout,
+                                 json.loads(args.audio_plan.read_text(encoding="utf-8")) if args.audio_plan else None,
+                                 bits_per_channel=args.bits_per_channel, working_space=args.working_space)
             print(json.dumps(receipt, ensure_ascii=False))
             return 0 if receipt["ok"] else 2
         if not args.ffmpeg or not args.ffprobe:
@@ -657,9 +910,17 @@ def main():
         outputs = [args.out] + ([args.cut_spec] if args.command == "analyze" and args.cut_spec else [])
         if len({path.resolve() for path in outputs}) != len(outputs) or any(path.exists() or path.is_symlink() for path in outputs):
             raise ValueError("Use separate, new output paths")
-        if args.command == "analyze":
+        if args.command in {"analyze", "reconstruct-ae"}:
             if not 0 < args.cut_threshold <= 255 or not 0 < args.match_threshold <= 16:
                 raise ValueError("Cut threshold must be in (0,255] and match threshold in (0,16]")
+        if args.command == "reconstruct-ae":
+            if not 0 <= args.max_frame_rgb_error <= 255 or not 0 <= args.max_audio_rmse <= 2:
+                raise ValueError("Fidelity limits must be within [0,255] for RGB and [0,2] for audio")
+            report = reconstruct(args)
+            publish_new(args.out, report)
+            print(json.dumps({"ok": report["ok"], "status": report["status"], "report": str(args.out)}))
+            return 0 if report["ok"] else 2
+        if args.command == "analyze":
             report = analyze(args.ffmpeg, args.ffprobe, args.reference, args.source, args.cut_threshold, args.match_threshold)
             publish_new(args.out, report)
             if args.cut_spec:

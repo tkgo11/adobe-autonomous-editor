@@ -43,6 +43,35 @@ JS_RUNTIME = r'''
     if(!p)return null;
     return {path:p.file?p.file.fsName:null, revision:p.revision, itemCount:p.numItems, dirty:typeof p.dirty==="boolean"?p.dirty:null};
   }
+  function projectColor(){
+    var p=app.project;
+    return {workingSpace:p.workingSpace,bitsPerChannel:p.bitsPerChannel,
+      linearizeWorkingSpace:p.linearizeWorkingSpace,linearBlending:p.linearBlending};
+  }
+  function setProjectColor(a){
+    var p=app.project, space=a.workingSpace;
+    if(space!==undefined){
+      var profiles=p.listColorProfiles(), profileFound=space==="";
+      for(var i=0;i<profiles.length;i++)if(profiles[i]===space)profileFound=true;
+      if(!profileFound)throw new Error("Color profile is unavailable: "+space);
+    }
+    if(a.bitsPerChannel!==undefined&&a.bitsPerChannel!==p.bitsPerChannel)p.bitsPerChannel=a.bitsPerChannel;
+    if(space!==undefined&&!(p.workingSpace===space||(space===""&&p.workingSpace==="None")))p.workingSpace=space;
+    var fields=["linearizeWorkingSpace","linearBlending"];
+    for(var j=0;j<fields.length;j++){
+      var field=fields[j];
+      if(a[field]!==undefined&&a[field]!==p[field])p[field]=a[field];
+    }
+    var actual=projectColor();
+    if(space!==undefined&&actual.workingSpace!==space&&!(space===""&&actual.workingSpace==="None"))
+      throw new Error("Working color space readback mismatch");
+    fields.push("bitsPerChannel");
+    for(var k=0;k<fields.length;k++){
+      var checked=fields[k];
+      if(a[checked]!==undefined&&actual[checked]!==a[checked])throw new Error(checked+" readback mismatch");
+    }
+    return actual;
+  }
   function pathKey(path){
     var key=String(path);
     return typeof $!=="undefined"&&/^Windows/i.test($.os)?key.replace(/\\/g,"/").toLowerCase():key;
@@ -125,7 +154,7 @@ JS_RUNTIME = r'''
       layers.push({id:l.id,index:i,name:l.name,inPoint:l.inPoint,outPoint:l.outPoint,startTime:l.startTime,
         enabled:l.enabled,videoEnabled:l.enabled,
         audioEnabled:typeof l.audioEnabled==="boolean"?l.audioEnabled:null,audioGainDb:audioGain,
-        threeDLayer:typeof l.threeDLayer==="boolean"?l.threeDLayer:null,
+        threeDLayer:typeof l.threeDLayer==="boolean"?l.threeDLayer:null,trackMatte:inspectTrackMatte(l),
         parentId:l.parent?l.parent.id:null,effects:names,
         sourceId:src?src.id:null,sourcePath:src&&src.file?src.file.fsName:null});
     }
@@ -210,9 +239,16 @@ JS_RUNTIME = r'''
     throw new Error("Invalid mask mode: "+name);
   }
   function trackMatteType(name){
-    if(name===undefined||typeof TrackMatteType==="undefined")return null; var n=String(name).toUpperCase();
-    if(TrackMatteType[n]!==undefined)return TrackMatteType[n];
-    return null;
+    var n=String(name).toUpperCase();
+    return /^(ALPHA|ALPHA_INVERTED|LUMA|LUMA_INVERTED)$/.test(n)&&typeof TrackMatteType!=="undefined"&&
+      TrackMatteType[n]!==undefined?TrackMatteType[n]:null;
+  }
+  function inspectTrackMatte(l){
+    if(typeof l.hasTrackMatte!=="boolean"||typeof l.trackMatteLayer==="undefined")return null;
+    if(!l.hasTrackMatte)return {present:false,layerId:null,type:null};
+    var types=["ALPHA","ALPHA_INVERTED","LUMA","LUMA_INVERTED"], type=null;
+    for(var i=0;i<types.length;i++)if(l.trackMatteType===trackMatteType(types[i]))type=types[i];
+    return {present:true,layerId:l.trackMatteLayer?l.trackMatteLayer.id:null,type:type};
   }
   function setTextDoc(l,a){
     var tp=l.property("ADBE Text Properties").property("ADBE Text Document"); var td=tp.value;
@@ -498,19 +534,11 @@ JS_RUNTIME = r'''
     var c,l,p,e,rq,om,indices,details={op:a.op,ok:true};
     switch(a.op){
       case "projectInfo": details.project=projectIdentity();details.hostVersion=app.version;details.hostBuild=app.buildName;
-        details.color={workingSpace:app.project.workingSpace,bitsPerChannel:app.project.bitsPerChannel,
-          linearizeWorkingSpace:app.project.linearizeWorkingSpace,linearBlending:app.project.linearBlending};break;
+        details.color=projectColor();
+        if(a.includeColorProfiles===true)details.colorProfiles=app.project.listColorProfiles();
+        break;
       case "setProjectColor":
-        var profiles=app.project.listColorProfiles(), profileFound=a.workingSpace==="";
-        for(var profileIndex=0;profileIndex<profiles.length;profileIndex++)if(profiles[profileIndex]===a.workingSpace)profileFound=true;
-        if(!profileFound)throw new Error("Color profile is unavailable");
-        app.project.workingSpace=a.workingSpace;
-        if(a.bitsPerChannel!==undefined)app.project.bitsPerChannel=a.bitsPerChannel;
-        if(a.linearizeWorkingSpace!==undefined)app.project.linearizeWorkingSpace=a.linearizeWorkingSpace;
-        if(a.linearBlending!==undefined)app.project.linearBlending=a.linearBlending;
-        var actualSpace=app.project.workingSpace;
-        if(actualSpace!==a.workingSpace&&!(a.workingSpace===""&&actualSpace==="None"))throw new Error("Working color space readback mismatch");
-        details.workingSpace=app.project.workingSpace;break;
+        details.color=setProjectColor(a);details.workingSpace=details.color.workingSpace;break;
       case "listEffects": details.effects=inspectEffects(a);break;
       case "probeEffectControls": details.effectProbe=probeEffectControls(a);break;
       case "listFonts": details.fonts=inspectFonts(a);break;
@@ -601,8 +629,24 @@ JS_RUNTIME = r'''
       case "setParent": c=comp(a.comp);l=layer(c,a);l.parent=layer(c,{name:a.parentName,index:a.parentIndex});break;
       case "reorderLayer": c=comp(a.comp);l=layer(c,a);if(a.beforeName||a.beforeIndex)l.moveBefore(layer(c,{name:a.beforeName,index:a.beforeIndex}));else if(a.afterName||a.afterIndex)l.moveAfter(layer(c,{name:a.afterName,index:a.afterIndex}));else if(a.position==="beginning")l.moveToBeginning();else if(a.position==="end")l.moveToEnd();else throw new Error("reorderLayer target required");break;
       case "replaceSource": c=comp(a.comp);l=layer(c,a);if(!l.replaceSource)throw new Error("Layer does not support replaceSource");l.replaceSource(item(a.item),a.fixExpressions!==false);break;
-      case "setTrackMatte": c=comp(a.comp);l=layer(c,a);var matte=layer(c,{name:a.matteName,index:a.matteIndex});var mt=trackMatteType(a.matteType);if(!l.setTrackMatte||mt===null)throw new Error("Track matte API unavailable");l.setTrackMatte(matte,mt);break;
-      case "removeTrackMatte": c=comp(a.comp);l=layer(c,a);if(!l.removeTrackMatte)throw new Error("Track matte API unavailable");l.removeTrackMatte();break;
+      case "setTrackMatte":
+        c=comp(a.comp);l=layer(c,a);
+        var matte=layer(c,{name:a.matteName,index:a.matteIndex,layerId:a.matteLayerId}), mt=trackMatteType(a.matteType);
+        if(!l.setTrackMatte||mt===null)throw new Error("Track matte API unavailable");
+        if(l.id===matte.id)throw new Error("A layer cannot matte itself");
+        l.setTrackMatte(matte,mt);
+        details.trackMatte=inspectTrackMatte(l);
+        if(!details.trackMatte||!details.trackMatte.present||details.trackMatte.layerId!==matte.id||l.trackMatteType!==mt)
+          throw new Error("Track matte readback mismatch");
+        break;
+      case "removeTrackMatte":
+        c=comp(a.comp);l=layer(c,a);
+        if(!l.removeTrackMatte)throw new Error("Track matte API unavailable");
+        l.removeTrackMatte();
+        details.trackMatte=inspectTrackMatte(l);
+        if(!details.trackMatte||details.trackMatte.present||l.trackMatteLayer!==null)
+          throw new Error("Track matte removal readback mismatch");
+        break;
       case "queueRender":
         c=comp(a.comp);var queue=app.project.renderQueue, previousCount=queue.numItems;
         rq=queue.items.add(c);
@@ -683,14 +727,24 @@ def _prepare_plan(plan: dict, *, allow_menu_commands: bool = False) -> dict:
         op = action["op"]
         if op not in SUPPORTED_OPERATIONS:
             raise ValueError(f"Unsupported AE action: {op}")
+        if op == "projectInfo" and "includeColorProfiles" in action and type(action["includeColorProfiles"]) is not bool:
+            raise ValueError("includeColorProfiles must be boolean")
         if op == "setProjectColor":
-            if not isinstance(action.get("workingSpace"), str):
-                raise ValueError("setProjectColor requires a workingSpace string")
+            if not {"workingSpace", "bitsPerChannel", "linearizeWorkingSpace", "linearBlending"} & action.keys():
+                raise ValueError("setProjectColor requires at least one color setting")
+            if "workingSpace" in action and not isinstance(action["workingSpace"], str):
+                raise ValueError("workingSpace must be a string")
             if "bitsPerChannel" in action and (type(action["bitsPerChannel"]) is not int or action["bitsPerChannel"] not in (8, 16, 32)):
                 raise ValueError("bitsPerChannel must be 8, 16 or 32")
             for field in ("linearizeWorkingSpace", "linearBlending"):
                 if field in action and type(action[field]) is not bool:
                     raise ValueError(f"{field} must be boolean")
+        if op == "setTrackMatte":
+            matte_type = action.get("matteType")
+            if not isinstance(matte_type, str) or matte_type.upper() not in {"ALPHA", "ALPHA_INVERTED", "LUMA", "LUMA_INVERTED"}:
+                raise ValueError("setTrackMatte requires an alpha or luma matte type")
+            if "matteLayerId" in action and (type(action["matteLayerId"]) is not int or action["matteLayerId"] < 1):
+                raise ValueError("matteLayerId must be a positive native layer ID")
         if op == "setCompProperties":
             if "renderer" in action and (not isinstance(action["renderer"], str) or not action["renderer"]):
                 raise ValueError("renderer must be a nonempty native renderer name")

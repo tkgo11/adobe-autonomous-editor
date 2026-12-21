@@ -16,6 +16,7 @@ PREMIERE = "templates/premiere-uxp/index.js"
 AFTER_EFFECTS = "runtime/ae_rpc.py"
 WINDOWS_AE_CATALOG_EVIDENCE = {"projectInfo", "listEffects", "listFonts"}
 WINDOWS_PREMIERE_SCENARIOS = {
+    "insertProjectItem": "exact_edge_paired_insert_overwrite_render_reopen",
     "editTrackItems": "paired_av_move_inward_trim_save_reopen",
     "removeTrackItems": "paired_av_ripple_removal_save_reopen",
     "addEffect": "gaussian_blur_attach_animate_render_reopen",
@@ -179,7 +180,7 @@ def runtime_entries():
     entries.append({
         "id": "after-effects.workflow.reference-cut", "version": 1, "application": "After Effects",
         "category": "workflow", "name": "Editable native reference straight cut",
-        "supported_application_versions": {"per_operation_certified": []},
+        "supported_application_versions": {"tested": ["Windows AE 27.0.1x10"]},
         "operating_systems": ["Windows", "macOS"], "dependencies": ["after-effects.extendscript", "FFmpeg"],
         "permissions": ["local_authorized_adobe_host", "project_access"],
         "native_api_references": ["https://ae-scripting.docsforadobe.dev/"], "alternative_execution_methods": [],
@@ -190,8 +191,27 @@ def runtime_entries():
         "verification_strategy": "Verify layer timing and source identity after reopen and compare decoded render",
         "recovery_strategy": "Reconcile the current project and preserved receipts before a new attempt",
         "test_references": [], "implementation_status": "IMPLEMENTED_BUT_HOST_PENDING", "verification_status": "NOT_RUN",
-        "evidence": ["docs/testing/reference-reconstruction.md"],
-        "remaining_limitations": ["Native end-to-end verification pending; direct same-speed hard cuts only"],
+        "host_observations": [{"platform": "Windows", "host_build": "27.0.1x10", "scenario": "native_straight_cut",
+                               "result": "PASS_SCOPED", "evidence": "docs/audit/windows-production-verification.md"}],
+        "evidence": ["docs/testing/reference-reconstruction.md", "docs/audit/windows-production-verification.md"],
+        "remaining_limitations": ["Direct same-speed hard cuts and matching source raster and rate"],
+    })
+    entries.append({
+        "id": "after-effects.workflow.reference-correction", "version": 1, "application": "After Effects",
+        "category": "workflow", "name": "Reference reconstruction with measured audio timing correction",
+        "supported_application_versions": {}, "operating_systems": ["Windows", "macOS"],
+        "dependencies": ["After Effects", "FFmpeg", "FFprobe"], "permissions": ["authorized local job and source access"],
+        "native_api_references": ["https://ae-scripting.docsforadobe.dev/"], "alternative_execution_methods": [],
+        "implementation_references": ["runtime/reconstruct_reference.py#reconstruct"],
+        "input_schema": {"contract_reference": "docs/testing/reference-reconstruction.md"},
+        "output_schema": {"type": "object"}, "preconditions": ["clean AE project", "compatible output module template"],
+        "expected_state_changes": ["Preserve analyzed source identities, native attempts, decoded comparisons and selected AEP"],
+        "verification_strategy": "Check decoded video frame count and fidelity, and require per-channel non-regression on a retry",
+        "recovery_strategy": "Inspect preserved receipts before retrying with the host in a clean state",
+        "test_references": ["tests/test_reconstruct_reference.py", "tests/test_reference_matching.py"],
+        "implementation_status": "IMPLEMENTED_BUT_HOST_PENDING", "verification_status": "NOT_RUN",
+        "evidence": ["docs/testing/reference-reconstruction.md", "docs/audit/windows-production-verification.md"],
+        "remaining_limitations": ["Direct source matching and one corroborated audio timing correction. Creative review is separate."],
     })
     for operation, description in (("inspect", "Standalone queue state and explicit Dynamic Link GUID discovery"),
                                    ("encode", "Standalone preset encode with work-area and decoded artifact checks"),
@@ -218,6 +238,11 @@ def runtime_entries():
             "evidence": ["docs/audit/windows-production-verification.md"],
             "remaining_limitations": ["Scenario-scoped evidence. Existing-session command dispatch, arbitrary source-range fidelity, persisted queues and macOS are pending"],
         })
+        if operation == "encode":
+            entries[-1]["host_observations"].append({"platform": "Windows", "host_build": "27.0.1 build 6",
+                                                    "scenario": "3840x2160_60fps_10bit_and_12bit_rec2100_pq_presets",
+                                                    "result": "PASS_SCOPED",
+                                                    "evidence": "docs/audit/windows-production-verification.md"})
     return entries
 
 

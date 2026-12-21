@@ -45,6 +45,7 @@ class CompItem {
 const $ = {os: process.platform === "win32" ? "Windows fixture" : "Macintosh fixture"};
 const CloseOptions = {DO_NOT_SAVE_CHANGES: 1, PROMPT_TO_SAVE_CHANGES: 2};
 const KeyframeInterpolationType = { LINEAR: 1, BEZIER: 2, HOLD: 3 };
+const TrackMatteType = { ALPHA: 1, ALPHA_INVERTED: 2, LUMA: 3, LUMA_INVERTED: 4, NO_TRACK_MATTE: 5 };
 const PropertyValueType = { SHAPE: 1, MARKER: 2, TEXT_DOCUMENT: 3, CUSTOM_VALUE: 4, OneD: 5 };
 const RQItemStatus = { QUEUED: 1, DONE: 2 };
 class Shape {}
@@ -111,6 +112,54 @@ comp.renderers=['Classic 3D'];comp.renderer='Classic 3D';comp.shutterAngle=0;com
 withItems([comp]);
 """, fixture_scope=True)
             self.assertEqual(output["ok"], expected, output)
+
+    def test_project_color_reads_native_values_and_detects_ignored_setter(self):
+        host = """
+withItems([]);
+Object.assign(app.project, {workingSpace:'Rec.709 Gamma 2.4', bitsPerChannel:16,
+  linearizeWorkingSpace:true, linearBlending:false,
+  listColorProfiles(){return ['Rec.709 Gamma 2.4'];}});
+"""
+        output, _ = self.run_plan([
+            {"op": "setProjectColor", "bitsPerChannel": 32},
+            {"op": "projectInfo", "includeColorProfiles": True},
+        ], host, fixture_scope=True)
+        self.assertTrue(output["ok"], output)
+        self.assertEqual(output["actions"][0]["color"], {
+            "workingSpace": "Rec.709 Gamma 2.4", "bitsPerChannel": 32,
+            "linearizeWorkingSpace": True, "linearBlending": False,
+        })
+        self.assertEqual(output["actions"][1]["colorProfiles"], ["Rec.709 Gamma 2.4"])
+        output, _ = self.run_plan(
+            [{"op": "setProjectColor", "linearBlending": True}],
+            host + "Object.defineProperty(app.project,'linearBlending',{get(){return false;},set(v){}});",
+            fixture_scope=True,
+        )
+        self.assertFalse(output["ok"])
+        self.assertIn("linearBlending readback mismatch", output["error"])
+
+    def test_track_matte_round_trip_and_no_op_detection(self):
+        host = """
+const matte={id:7,name:'Matte'};
+const target={id:5,name:'Target',hasTrackMatte:false,trackMatteLayer:null,
+  setTrackMatte(layer,type){this.hasTrackMatte=true;this.trackMatteLayer=layer;this.trackMatteType=type;},
+  removeTrackMatte(){this.hasTrackMatte=false;this.trackMatteLayer=null;}};
+withItems([new CompItem('Comp',1,[target,matte])]);
+"""
+        attach = {"op": "setTrackMatte", "comp": 1, "layerId": 5, "matteLayerId": 7, "matteType": "luma_inverted"}
+        output, _ = self.run_plan([
+            attach,
+            {"op": "inspectComp", "comp": 1},
+            {"op": "removeTrackMatte", "comp": 1, "layerId": 5},
+        ], host, fixture_scope=True)
+        self.assertTrue(output["ok"], output)
+        attached = {"present": True, "layerId": 7, "type": "LUMA_INVERTED"}
+        self.assertEqual(output["actions"][0]["trackMatte"], attached)
+        self.assertEqual(output["actions"][1]["composition"]["layers"][0]["trackMatte"], attached)
+        self.assertEqual(output["actions"][2]["trackMatte"], {"present": False, "layerId": None, "type": None})
+        output, _ = self.run_plan([attach], host + "target.setTrackMatte=function(){};", fixture_scope=True)
+        self.assertFalse(output["ok"])
+        self.assertIn("Track matte readback mismatch", output["error"])
 
     def test_effect_probe_batches_installed_controls_and_caps_page_size(self):
         host="""
