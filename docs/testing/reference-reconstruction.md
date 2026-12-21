@@ -29,6 +29,8 @@ Add `--audio-source dialogue.wav --audio-source music.wav` to `reconstruct-ae` t
 
 Add `--repair-grade` to attempt an editable per-shot Levels correction after a render exceeds its visual tolerance. The reference and baseline need matching supported SDR tags and the AE project must run without working-space conversion. The fit uses aligned, held-out samples. The retry preserves the initial render and is selected only after reopening the AEP and comparing decoded visual and audio measurements. This path estimates a bounded per-channel tone adjustment.
 
+Add `--repair-framing` to detect horizontal mirroring when sampled frames throughout a shot consistently favor that orientation. The retry writes an editable horizontal Scale change, checks the property again after reopening, and compares all decoded frame signatures. It must reduce worst-frame error, keep each other frame within the retry allowance, and preserve the baseline audio measurements. If both visual repairs are enabled, framing is evaluated before Levels.
+
 The adapter converts the plan's left/right gain order to native AE audio-level order. Windows AE 27.0.1x10 verification measured the resulting decoded stereo signal as well as the native property values. Revalidate the channel convention when adding another output template or host version.
 
 ```json

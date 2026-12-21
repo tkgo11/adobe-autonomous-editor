@@ -4,6 +4,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runtime"))
 from reference_grade import IDENTITY, fit_shots, native_levels
+from reconstruct_reference import flip_shots, mirrored
 
 
 class ReferenceGradeTests(unittest.TestCase):
@@ -19,3 +20,16 @@ class ReferenceGradeTests(unittest.TestCase):
         self.assertEqual(actions[0]["matchName"], "ADBE Pro Levels2")
         self.assertEqual([row["path"] for row in actions[1:]], [row["path"] for row in checks])
         self.assertEqual(fit_shots([reference[i] if i % 2 == 0 else source[i] for i in range(12)], source, [12]), {})
+
+    def test_flip_requires_consistent_direction_across_the_whole_shot(self):
+        frame = bytes(30 if i < 18 else 180 for i in range(36)) * 8
+        alternate = bytes(pixel + 10 for pixel in mirrored(frame))
+        self.assertEqual(flip_shots([alternate] * 8, [frame] * 8, [8]), [1])
+        self.assertEqual(flip_shots([alternate] * 7 + [frame], [frame] * 8, [8]), [])
+        self.assertEqual(mirrored(mirrored(frame)), frame)
+
+    def test_accepts_corroborated_lift_with_clipped_highlights(self):
+        frame = bytes(component for x in range(96) for component in (32 + 2 * x, 40 + x, 50 + x))
+        lifted = bytes(min(255, round(0.96 * value + 53)) for value in frame)
+        controls = fit_shots([lifted] * 8, [frame] * 8, [8])[1]
+        self.assertAlmostEqual(controls[0][2], 53 / 255, delta=0.005)

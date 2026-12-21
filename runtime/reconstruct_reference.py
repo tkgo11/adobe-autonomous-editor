@@ -28,7 +28,9 @@ from semantic_footage import semantic_matches
 from toolchain import restore_job_media_path
 
 
-SIGNATURE_SIZE = 12 * 8 * 3
+SIGNATURE_WIDTH, SIGNATURE_HEIGHT = 12, 8
+SIGNATURE_STRIDE = SIGNATURE_WIDTH * 3
+SIGNATURE_SIZE = SIGNATURE_STRIDE * SIGNATURE_HEIGHT
 MAX_FRAMES = 108_000
 MAX_AUDIO_SAMPLES = 14_400_000
 AUDIO_RATE = 8000
@@ -58,7 +60,7 @@ def signature_frames(ffmpeg, path, stream, rate):
     if not stream:
         raise ValueError(f"No video stream in {path}")
     raw = decode(ffmpeg, path, stream, [
-        "-an", "-vf", f"fps={rate}:start_time=0,scale=12:8:flags=area,format=rgb24",
+        "-an", "-vf", f"fps={rate}:start_time=0,scale={SIGNATURE_WIDTH}:{SIGNATURE_HEIGHT}:flags=area,format=rgb24",
         "-frames:v", str(MAX_FRAMES + 1), "-threads", "1", "-f", "rawvideo",
     ])
     frames, remainder = divmod(len(raw), SIGNATURE_SIZE)
@@ -81,6 +83,26 @@ def decoded_frame_count(ffprobe, path, stream):
 
 def distance(left, right):
     return sum(abs(a - b) for a, b in zip(left, right)) / len(left)
+
+
+def mirrored(frame):
+    return b"".join(frame[row + column:row + column + 3]
+                    for row in range(0, SIGNATURE_SIZE, SIGNATURE_STRIDE)
+                    for column in range(SIGNATURE_STRIDE - 3, -1, -3))
+
+
+def flip_shots(reference, candidate, durations):
+    if len(reference) != len(candidate) or sum(durations) != len(reference):
+        return []
+    start, flips = 0, []
+    for index, duration in enumerate(durations, 1):
+        if duration >= 8:
+            errors = [(distance(reference[i], candidate[i]), distance(reference[i], mirrored(candidate[i])))
+                      for i in range(start, start + duration, max(1, duration // 24))]
+            if all(after <= before * 0.65 and before - after >= 8 for before, after in errors):
+                flips.append(index)
+        start += duration
+    return flips
 
 
 def color_bin(frame):
@@ -524,7 +546,7 @@ def resolve_audio_sources(document, spec_path):
 
 
 def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, extension, timeout, audio_plan=None,
-               *, input_hashes=None, bits_per_channel=8, working_space="", grades=None):
+               *, input_hashes=None, bits_per_channel=8, working_space="", grades=None, flips=()):
     """Create a new job-owned AEP, render, reopen and independently compare."""
     job = job.resolve(strict=True)
     state_path = checked_directory(job / "plans") / "init_state.json"
@@ -648,7 +670,7 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
                 raise ValueError(f"Source changed before packaging: {path}")
             packaged[index] = copy
             actions.append({"op": "importFile", "path": str(copy), "name": name})
-        elapsed, expected, grade_readbacks, grade_values = 0, [], [], []
+        elapsed, expected, repair_readbacks, repair_values = 0, [], [], []
         for index, row in enumerate(spec["segments"], 1):
             source, start, end = row["source"], row["startFrame"], row["endFrame"]
             name = f"Shot {index:03d}"
@@ -658,11 +680,17 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
             actions.extend([{"op": "addFootageLayer", "comp": comp, "name": name, "item": f"Source {source + 1}"},
                             {"op": "setLayerTiming", "comp": comp, "name": name, **timing},
                             {"op": "setLayerSwitches", "comp": comp, "name": name, "audioEnabled": has_audio}])
+            if index in flips:
+                target = {"comp": comp, "name": name, "path": ["ADBE Transform Group", "ADBE Scale"]}
+                scale = [-100, 100, 100]
+                actions.append({"op": "setProperty", **target, "value": scale})
+                repair_readbacks.append({"op": "inspectProperty", **target})
+                repair_values.append(scale)
             if grades and index in grades:
                 effect, readback = native_levels(comp, name, grades[index])
                 actions.extend(effect)
-                grade_readbacks.extend(readback)
-                grade_values.extend(row["value"] for row in effect[1:])
+                repair_readbacks.extend(readback)
+                repair_values.extend(row["value"] for row in effect[1:])
             expected.append({"name": name, "sourcePath": packaged[source], "audioEnabled": has_audio, **timing})
             elapsed += end - start
         for index, clip in enumerate(audio_clips or [], 1):
@@ -711,17 +739,20 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
                     raise ValueError(f"Native layer timing or source mismatch: {target['name']}")
 
         project_info = {"op": "projectInfo"}
-        def verify_grades(rows):
-            if len(rows) != len(grade_values) or any(
-                not math.isclose(row["property"]["value"], expected, abs_tol=1e-5)
-                for row, expected in zip(rows, grade_values)
-            ):
-                raise ValueError("Levels values differed from the inferred grade")
+        def verify_repairs(rows):
+            if len(rows) != len(repair_values):
+                raise ValueError("Missing native repair property readback")
+            for row, expected in zip(rows, repair_values):
+                actual = row["property"]["value"]
+                matches = actual == expected if isinstance(expected, list) else math.isclose(
+                    actual, expected, abs_tol=1e-5)
+                if not matches:
+                    raise ValueError(f"Native {row['property']['matchName']} readback {actual} differs from {expected}")
 
-        built = execute("build", [*actions, {"op": "save"}, inspection, project_info, *grade_readbacks])
+        built = execute("build", [*actions, {"op": "save"}, inspection, project_info, *repair_readbacks])
         readback_index = len(actions) + 1
         prepared = built[readback_index]["composition"]
-        verify_grades(built[readback_index + 2:])
+        verify_repairs(built[readback_index + 2:])
         verify(prepared)
         render_start = ([{"op": "openProject", "path": str(project)}]
                         if os.environ.get("AAE_AFTERFX_DISPATCH") == "headless" else [])
@@ -729,7 +760,7 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
                             "outputModuleTemplate": output_template}, {"op": "renderQueueRender"},
                            {"op": "save"}, {"op": "closeProject"}])
         reopened_actions = execute("reopen", [{"op": "openProject", "path": str(project)}, inspection,
-                                              project_info, *grade_readbacks, {"op": "closeProject"}])
+                                              project_info, *repair_readbacks, {"op": "closeProject"}])
         reopened = reopened_actions[1]["composition"]
         verify(reopened)
         if prepared != reopened:
@@ -737,7 +768,7 @@ def native_cut(job, spec_path, reference, ffmpeg, ffprobe, output_template, exte
         reopened_color = reopened_actions[2]["color"]
         if not working_space and reopened_color["workingSpace"] == "None":
             reopened_color = {**reopened_color, "workingSpace": ""}
-        verify_grades(reopened_actions[3:-1])
+        verify_repairs(reopened_actions[3:-1])
         if reopened_color != color or reopened_actions[2]["color"] != built[readback_index + 1]["color"]:
             raise ValueError("Native project color settings differ after reopening")
         metrics = compare(ffmpeg, ffprobe, reference, render)
@@ -836,21 +867,29 @@ def fidelity_checks(metrics, max_frame_error, max_audio_error):
             "audioStructurePassed": bool(audio_structure), "worstChannelRmse": audio_error}
 
 
+def aligned_signatures(args, spec, ref_path, ref, output_path, output):
+    rate = Fraction(ref["avg_frame_rate"])
+    durations = [segment["endFrame"] - segment["startFrame"] for segment in spec["segments"]]
+    return (signature_frames(args.ffmpeg, ref_path, ref, rate),
+            signature_frames(args.ffmpeg, output_path, output, rate), durations)
+
+
+def repair_media(args, candidate):
+    ref_path, ref_info = local_media(args.ffprobe, args.reference)
+    output_path, output_info = local_media(args.ffprobe, candidate)
+    return ref_path, first_stream(ref_info, "video"), output_path, first_stream(output_info, "video")
+
+
 def grade_repair(args, spec, candidate):
     if args.working_space:
         return {}, "REQUIRES_PROJECT_WITHOUT_WORKING_SPACE_CONVERSION"
-    ref_path, ref_info = local_media(args.ffprobe, args.reference)
-    output_path, output_info = local_media(args.ffprobe, candidate)
-    ref, output = first_stream(ref_info, "video"), first_stream(output_info, "video")
+    ref_path, ref, output_path, output = repair_media(args, candidate)
     color_fields = ("color_transfer", "color_primaries", "color_space")
     tags = tuple(ref.get(key) for key in color_fields)
     if (tags not in {("bt709", "bt709", "bt709"), ("bt709", "smpte170m", "smpte170m")}
             or tags != tuple(output.get(key) for key in color_fields)):
         return {}, "REQUIRES_MATCHING_TAGGED_SDR"
-    rate = Fraction(ref["avg_frame_rate"])
-    durations = [segment["endFrame"] - segment["startFrame"] for segment in spec["segments"]]
-    grades = fit_shots(signature_frames(args.ffmpeg, ref_path, ref, rate),
-                      signature_frames(args.ffmpeg, output_path, output, rate), durations)
+    grades = fit_shots(*aligned_signatures(args, spec, ref_path, ref, output_path, output))
     return grades, "PROPOSED" if grades else "INSUFFICIENT_COLOR_EVIDENCE"
 
 
@@ -878,14 +917,14 @@ def reconstruct(args):
         reference = analysis["observed"]["reference"]
         identities[Path(reference["path"])] = reference["sha256"]
 
-        def render(audio_plan=None, grades=None):
+        def render(audio_plan=None, grades=None, flips=()):
             report["status"] = "RENDERING"
             write_json(evidence, report)
             try:
                 receipt = native_cut(args.job_root, spec_path, args.reference, args.ffmpeg, args.ffprobe,
                                      args.output_template, args.extension, args.timeout, audio_plan,
                                      input_hashes=identities, bits_per_channel=args.bits_per_channel,
-                                     working_space=args.working_space, grades=grades)
+                                     working_space=args.working_space, grades=grades, flips=flips)
             except (OSError, ValueError, ArithmeticError, subprocess.SubprocessError) as exc:
                 receipt = {"ok": False, "status": "NATIVE_PREFLIGHT_FAILED", "error": str(exc)}
             attempt = {"native": receipt}
@@ -922,17 +961,37 @@ def reconstruct(args):
 
         baseline, metrics = render(inferred_mix)
         chosen = baseline
-        if metrics is not None and not baseline["videoPassed"] and getattr(args, "repair_grade", False):
-            candidate = baseline["native"]["render"]
+        flips = []
+
+        def visual_improvement(after, before):
+            if after is None or after["audio"] != before["audio"]:
+                return False
+            before_errors, after_errors = (row["video"]["frameRgbErrors"] for row in (before, after))
+            return (len(after_errors) == len(before_errors) and
+                    all(new <= old + 0.5 for old, new in zip(before_errors, after_errors)) and
+                    after["video"]["overlapMaxRgbError"] < before["video"]["overlapMaxRgbError"])
+
+        if metrics is not None and not chosen["videoPassed"] and getattr(args, "repair_framing", False):
+            media = repair_media(args, chosen["native"]["render"])
+            flips = flip_shots(*aligned_signatures(args, spec, *media))
+            report["framingCorrection"] = {"status": "PROPOSED" if flips else "INSUFFICIENT_FLIP_EVIDENCE",
+                                           "horizontallyFlippedShots": flips}
+            if flips:
+                framed, after = render(inferred_mix, flips=flips)
+                if visual_improvement(after, metrics):
+                    chosen, metrics = framed, after
+                    report["framingCorrection"]["status"] = "IMPROVED"
+                else:
+                    flips = []
+                    report["framingCorrection"]["status"] = "REJECTED_BY_READBACK" if after else "NATIVE_RETRY_FAILED"
+
+        if metrics is not None and not chosen["videoPassed"] and getattr(args, "repair_grade", False):
+            candidate = chosen["native"]["render"]
             grades, status = grade_repair(args, spec, candidate)
             report["gradeCorrection"] = {"status": status, "shotControls": grades}
             if grades:
-                graded, after = render(inferred_mix, grades)
-                before_errors = metrics["video"]["frameRgbErrors"]
-                if (after is not None and after["audio"] == metrics["audio"] and
-                        len(after["video"]["frameRgbErrors"]) == len(before_errors) and
-                        all(new <= old + 0.5 for old, new in zip(before_errors, after["video"]["frameRgbErrors"])) and
-                        after["video"]["overlapMaxRgbError"] < metrics["video"]["overlapMaxRgbError"]):
+                graded, after = render(inferred_mix, grades, flips)
+                if visual_improvement(after, metrics):
                     chosen, metrics = graded, after
                     report["gradeCorrection"]["status"] = "IMPROVED"
                 else:
@@ -946,7 +1005,7 @@ def reconstruct(args):
                 report["correction"] = {"status": "INSUFFICIENT_TIMING_EVIDENCE"}
             else:
                 report["correction"] = {"status": "PROPOSED", **repair}
-                retry, after = render(repair["audioPlan"], grades)
+                retry, after = render(repair["audioPlan"], grades, flips)
                 if (after is not None and retry["audioStructurePassed"] and retry["videoPassed"] and
                         after["video"]["frameRgbErrors"] == metrics["video"]["frameRgbErrors"] and
                         all(new["overlapRmseFullScale"] <= old["overlapRmseFullScale"]
@@ -1006,6 +1065,8 @@ def main():
                       help="Stereo source stem to align and mix on a separate editable layer; repeat for each stem")
     loop.add_argument("--repair-grade", action="store_true",
                       help="Try a native per-shot Levels correction on matching tagged SDR material")
+    loop.add_argument("--repair-framing", action="store_true",
+                      help="Try an editable horizontal flip when ordered visual samples support it")
     loop.add_argument("--cut-threshold", type=float, default=42)
     loop.add_argument("--match-threshold", type=float, default=10)
     loop.add_argument("--max-frame-rgb-error", type=float, required=True)

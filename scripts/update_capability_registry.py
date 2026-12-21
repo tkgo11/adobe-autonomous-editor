@@ -199,7 +199,8 @@ def runtime_entries():
     entries.append({
         "id": "after-effects.workflow.reference-correction", "version": 1, "application": "After Effects",
         "category": "workflow", "name": "Reference reconstruction with bounded render-review-repair",
-        "supported_application_versions": {}, "operating_systems": ["Windows", "macOS"],
+        "supported_application_versions": {"tested": ["Windows AE 27.0.1x10"]},
+        "operating_systems": ["Windows", "macOS"],
         "dependencies": ["After Effects", "FFmpeg", "FFprobe"], "permissions": ["authorized local job and source access"],
         "native_api_references": ["https://ae-scripting.docsforadobe.dev/"], "alternative_execution_methods": [],
         "implementation_references": ["runtime/reconstruct_reference.py#reconstruct"],
@@ -208,10 +209,13 @@ def runtime_entries():
         "expected_state_changes": ["Preserve analyzed source identities, native attempts, decoded comparisons and selected AEP"],
         "verification_strategy": "Check decoded video frame count and fidelity, and require per-channel non-regression on a retry",
         "recovery_strategy": "Inspect preserved receipts before retrying with the host in a clean state",
-        "test_references": ["tests/test_reconstruct_reference.py", "tests/test_reference_matching.py"],
-        "implementation_status": "IMPLEMENTED_BUT_HOST_PENDING", "verification_status": "NOT_RUN",
+        "test_references": ["tests/test_reconstruct_reference.py", "tests/test_reference_matching.py", "tests/test_reference_grade.py"],
+        "implementation_status": "IMPLEMENTED_SCOPED", "verification_status": "PASS_HOST_SCOPED",
+        "host_observations": [{"platform": "Windows", "host_build": "27.0.1x10",
+                               "scenario": "semantic_selection_horizontal_flip_and_sdr_levels",
+                               "result": "PASS_SCOPED", "evidence": "docs/audit/windows-production-verification.md"}],
         "evidence": ["docs/testing/reference-reconstruction.md", "docs/audit/windows-production-verification.md"],
-        "remaining_limitations": ["One supported SDR grade retry and one corroborated audio timing correction. Creative review is separate."],
+        "remaining_limitations": ["At most one retry each for corroborated horizontal mirroring, supported SDR grading, and corroborated audio timing. Creative review is separate."],
     })
     cinematic = [
         ("headless-dispatch", "After Effects", "host", "Isolated Windows console JSX dispatch",

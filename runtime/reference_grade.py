@@ -31,7 +31,9 @@ def fit_channel(training, check):
     if fit is None:
         return IDENTITY
     slope, offset = fit
-    if not 0.65 <= slope <= 1.55 or abs(offset) > 0.15:
+    # The proposed lift can accommodate a raised black floor. The independent
+    # render comparison still enforces the caller's original fidelity limits.
+    if not 0.65 <= slope <= 1.55 or abs(offset) > 0.25:
         return IDENTITY
     interval = max(0, -offset / slope), min(1, (1 - offset) / slope)
     controls = (*interval, max(0, slope * interval[0] + offset), min(1, slope * interval[1] + offset))
@@ -40,7 +42,7 @@ def fit_channel(training, check):
         before = sum(abs(x - y) * n for (x, y), n in pairs.items()) / total
         after = sum(abs(min(255, max(0, slope * x + offset * 255)) - y) * n
                     for (x, y), n in pairs.items()) / total
-        if before - after < 0.75 or after > min(before * 0.75, 5):
+        if before - after < 0.75 or after > min(before * 0.75, 6):
             return IDENTITY
     return controls
 

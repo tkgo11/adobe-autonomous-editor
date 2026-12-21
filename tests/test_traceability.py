@@ -78,6 +78,12 @@ class TraceabilityIntegrityTests(unittest.TestCase):
             elif row["implementation_status"] == "IMPLEMENTED_BUT_HOST_PENDING":
                 self.assertEqual(row["verification_status"], "NOT_RUN")
                 self.assertTrue(row["implementation_references"])
+            elif row["implementation_status"] == "IMPLEMENTED_SCOPED":
+                self.assertIn(row["verification_status"],
+                              {"PASS_HOST_SCOPED", "PASS_MODEL_SCOPED", "PASS_ANALYSIS_SCOPED"})
+                self.assertTrue(row["implementation_references"])
+                self.assertTrue(row["evidence"])
+                self.assertTrue(row["remaining_limitations"])
             else:
                 self.assertEqual(row["implementation_status"], "NOT_IMPLEMENTED")
                 self.assertTrue(row["remaining_limitations"])

@@ -24,7 +24,7 @@ class StemMixTests(unittest.TestCase):
         a = [(rng.randint(-11000, 11000), rng.randint(-8500, 8500)) for _ in range(9000)]
         b = [(rng.randint(-6500, 6500), rng.randint(-11000, 11000)) for _ in range(10000)]
         with TemporaryDirectory() as temp:
-            folder = Path(temp)
+            folder = Path(temp).resolve()
             first, second, reference = (folder / f"{name}.wav" for name in ("first", "second", "reference"))
 
             def write(path, samples):
