@@ -48,12 +48,14 @@ class CraftingResponseTests(unittest.TestCase):
             {"schemas": {"file.newProject": False}},
         )
         for payload in payloads:
-            with self.subTest(payload=payload), mock.patch.object(crafting_apps.subprocess, "run") as run:
+            with (self.subTest(payload=payload), mock.patch.object(crafting_apps.subprocess, "run") as run,
+                  mock.patch.object(crafting_apps, "sha256_file", return_value="a" * 64)):
                 run.side_effect = [
                     subprocess.CompletedProcess([], 0, "filmcraft-cli 0.21.1", ""),
                     subprocess.CompletedProcess([], 0, json.dumps(payload), ""),
                 ]
                 self.assertFalse(crafting_apps.probe("filmcraft", "filmcraft-cli")["available"])
+                self.assertEqual(run.call_count, 2)
 
 
 class ManagedExecutableTests(unittest.TestCase):

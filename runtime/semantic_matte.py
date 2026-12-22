@@ -31,10 +31,13 @@ def require_constant_grid(ffprobe, source, stream, rate, count):
         raise ValueError(f"Failed to inspect frame timestamps: {source.name}")
     frames = json.loads(result.stdout)["frames"]
     time_base = Fraction(stream["time_base"])
-    if (time_base >= 1 / (2 * rate) or len(frames) != count or
-            any(abs(int(row["best_effort_timestamp"]) * time_base - index / rate) > time_base
+    # A muxer may use one tick per frame. Require exact alignment whenever
+    # coarse timestamps would otherwise allow an error of half a frame.
+    tolerance = time_base if 0 < time_base < 1 / (2 * rate) else 0
+    if (time_base <= 0 or len(frames) != count or
+            any(abs(int(row["best_effort_timestamp"]) * time_base - index / rate) > tolerance
                 for index, row in enumerate(frames))):
-        raise ValueError("Semantic matting requires a zero-based constant frame grid")
+        raise ValueError("Media requires a zero-based constant frame grid")
 
 
 def run_model(np, session, decoder, encoder, width, height, count, ratio):

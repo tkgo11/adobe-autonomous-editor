@@ -5,6 +5,8 @@ import json
 import math
 import re
 
+from crafting_apps import is_crafting_read_only
+
 
 PREMIERE_READS = frozenset({
     "ping", "hostInfo", "capabilities", "projectState", "getProjectState",
@@ -14,6 +16,7 @@ PREMIERE_READS = frozenset({
 })
 AFTER_EFFECTS_READS = frozenset({"projectInfo", "inspectComp", "inspectProperty", "inspectPropertyTree", "listEffects", "listFonts", "inspectRenderQueue"})
 EVIDENCE_ENGINES = frozenset({"analysis", "transcribe", "qc", "review"})
+CRAFTING_ENGINES = frozenset({"filmcraft", "effectcraft"})
 ENGINES = frozenset({
     "filmcraft", "effectcraft", "premiere", "after_effects", "media_encoder", "desktop", "shell", "artifact",
 }) | EVIDENCE_ENGINES
@@ -132,13 +135,28 @@ def _json_tree(value, location, depth=0):
             _json_tree(member, f"{location}/{index}", depth + 1)
 
 
-def verification_actions(action):
-    value = action.get("verify", [])
+def verification_actions(action, field="verify"):
+    value = action.get(field, [])
     return [value] if isinstance(value, dict) else value
+
+
+def initialized_editor_policy(capabilities, init_state):
+    routing = capabilities.get("routing") or {}
+    if not isinstance(routing, dict):
+        raise ValueError("Invalid editor routing record")
+    records = [policy for policy in (routing.get("policy"), init_state.get("editor_priority"))
+               if policy is not None]
+    if any(policy not in ("crafting-first", "adobe-only") for policy in records):
+        raise ValueError("Invalid initialized editor policy")
+    if records and any(policy != records[0] for policy in records):
+        raise ValueError("Initialized editor policy records disagree")
+    return records[0] if records else None
 
 
 def is_read_only(action):
     engine = action["engine"]
+    if engine in CRAFTING_ENGINES:
+        return "op" in action and is_crafting_read_only(engine, action["op"])
     if engine == "media_encoder":
         return action.get("args", {}).get("operation") == "inspect"
     if engine == "after_effects":
@@ -180,7 +198,19 @@ def validate_action(action, location, *, strict=False, depth=0, inherited_checks
     engine = action["engine"]
     if "idempotencyKey" in action and not _text(action["idempotencyKey"]):
         _fail(location, "idempotencyKey must be nonempty text")
-    if engine in {"shell", "filmcraft", "effectcraft"}:
+    if engine in CRAFTING_ENGINES and "op" in action:
+        if not _text(action["op"]) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.:/-]*", action["op"]):
+            _fail(location, "expected a discovered Crafting command identifier")
+        args = action.get("args")
+        if not isinstance(args, dict) or args.keys() - {"params", "project", "checkpoint"}:
+            _fail(location, "structured Crafting commands accept params, project and checkpoint args")
+        if "params" in args and not isinstance(args["params"], dict):
+            _fail(location, "Crafting params must be an object")
+        if any(key in args and not _text(args[key]) for key in ("project", "checkpoint")):
+            _fail(location, "Crafting project and checkpoint require nonempty paths")
+        if "argv" in action or "cwd" in action:
+            _fail(location, "structured Crafting commands use the job working directory")
+    elif engine == "shell" or engine in CRAFTING_ENGINES:
         argv = action.get("argv")
         if not isinstance(argv, list) or not argv or not _text(argv[0]) or not all(
             isinstance(arg, str) or engine != "shell" and _finite_number(arg) for arg in argv
@@ -314,17 +344,20 @@ def validate_action(action, location, *, strict=False, depth=0, inherited_checks
     if type(retries) is not int or not 0 <= retries <= 10:
         _fail(location, "retries must be an integer from 0 to 10")
     checks = verification_actions(action)
+    acceptance = verification_actions(action, "acceptance")
     fallbacks = action.get("fallbacks", [])
     if not isinstance(checks, list) or "verify" in action and not checks:
         _fail(location, "verify must be a nonempty action or action array")
+    if not isinstance(acceptance, list) or "acceptance" in action and not acceptance:
+        _fail(location, "acceptance must be a nonempty action or action array")
     if not isinstance(fallbacks, list) or len(fallbacks) > 8:
         _fail(location, "fallbacks must be an array with at most eight actions")
     if "assertions" in action:
         _assertion_contract(action["assertions"], location)
-    if strict and probe and (not is_read_only(action) or not action.get("assertions") or checks or fallbacks):
+    if strict and probe and (not is_read_only(action) or not action.get("assertions") or checks or acceptance or fallbacks):
         _fail(location, "verification requires a leaf read-only probe with typed assertions")
-    effective_checks = inherited_checks or checks
-    if strict and action.get("reconcileOnResume") and (not checks or is_read_only(action) or depth):
+    effective_checks = (*inherited_checks, *acceptance, *checks)
+    if strict and action.get("reconcileOnResume") and (not effective_checks or is_read_only(action) or depth):
         _fail(location, "reconcileOnResume requires a top-level mutation with typed verification")
     if strict and engine == "artifact" and not action.get("assertions"):
         _fail(location, "artifact inspection requires typed assertions")
@@ -332,9 +365,12 @@ def validate_action(action, location, *, strict=False, depth=0, inherited_checks
         _fail(location, "mutation requires typed read-only verification")
     for index, check in enumerate(checks):
         validate_action(check, f"{location}.verify[{index}]", strict=strict, depth=depth + 1, probe=True)
+    for index, check in enumerate(acceptance):
+        validate_action(check, f"{location}.acceptance[{index}]", strict=strict, depth=depth + 1, probe=True)
+    shared_checks = (*inherited_checks, *(acceptance or checks))
     for index, fallback in enumerate(fallbacks):
         validate_action(fallback, f"{location}.fallbacks[{index}]", strict=strict, depth=depth + 1,
-                        inherited_checks=effective_checks)
+                        inherited_checks=shared_checks)
 
 
 def validate_plan(plan, *, strict=False):

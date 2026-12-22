@@ -13,10 +13,12 @@ import subprocess
 import sys
 import tempfile
 
-from managed_release import sha256_file
+from crafting_apps import discover, probe, run_cli
+from managed_release import fallback_state_directory, sha256_file
 from infer_camera_intrinsics import infer_intrinsics
 from media_evidence import LOCAL_INPUT, ensure_distinct_output, first_stream, probe_media, stream_map, write_json
 from platform_support import find_adobe_tool
+from produce_single_camera import checked_directory
 
 MAX_FRAMES = 600
 MAX_DIMENSION = 960
@@ -304,6 +306,128 @@ def observed_segments(rows):
     return segments
 
 
+def effectcraft_similarity(job, source, digest, start, count, rate, width, height, segments, timeout):
+    """Write native transform keys for measured spans in an isolated project."""
+    workspace = Path(tempfile.mkdtemp(prefix="similarity-ec-", dir=checked_directory(job / "projects", create=True)))
+    status_path = workspace / "tracking-evidence.json"
+    project = workspace / "measured-motion.ecproj"
+    status = {"status": "EXECUTING", "project": str(project), "receipt": str(status_path),
+              "sourceSha256": digest, "transport": "headless CLI", "measuredBy": "OpenCV similarity"}
+    write_json(status_path, status)
+
+    def step(command, **params):
+        return {"command": command, "params": params}
+
+    def run(stage, steps, *args):
+        path = workspace / f"{stage}.commands.json"
+        write_json(path, steps)
+        reply = run_cli(executable, ["run", "--commands", str(path), *args, "--json"],
+                        cwd=str(workspace), timeout=timeout)
+        write_json(workspace / f"{stage}.receipt.json", reply)
+        if not reply["ok"]:
+            status["status"] = reply.get("outcome", "UNKNOWN_OUTCOME")
+            raise RuntimeError(f"{stage}: {reply.get('error')}")
+        rows = reply["json"]
+        if isinstance(rows, dict):
+            rows = rows["result"]
+        return [row["result"] for row in rows]
+
+    try:
+        state_file = checked_directory(job / "plans") / "init_state.json"
+        if state_file.is_symlink() or not state_file.is_file():
+            raise ValueError("An initialized local job is required")
+        state = json.loads(state_file.read_text(encoding="utf-8"))
+        if state.get("editor_priority") != "crafting-first":
+            raise ValueError("EffectCraft tracking requires a crafting-first job")
+        state_dir = Path(state["machine_state_dir"]) if state.get("machine_state_dir") else fallback_state_directory()
+        executable = discover("effectcraft", state_dir)
+        capability = probe("effectcraft", executable)
+        required = {"engine.batch", "file.import", "comp.new", "comp.info", "layer.addItem", "layer.newNull",
+                    "layer.timing", "prop.addKey", "prop.get", "footage.check"}
+        if not required.issubset(capability.get("catalog_probe", {}).get("command_names", [])):
+            raise ValueError("A trusted EffectCraft CLI with the editable tracking commands is required")
+        help_reply = run_cli(executable, ["--help"], timeout=20)
+        if not help_reply["ok"] or "--commands FILE" not in help_reply["stdout"]:
+            raise ValueError("The installed EffectCraft version lacks a bounded command-file interface")
+        status["version"] = capability["version"]
+
+        copied = workspace / ("plate" + source.suffix.lower())
+        shutil.copyfile(source, copied)
+        if sha256_file(copied) != digest:
+            raise ValueError("Source changed during EffectCraft packaging")
+        duration = float(count / rate)
+        name = "Measured motion"
+        build = [step("engine.batch", atomic=True, steps=[
+            step("file.import", paths=[copied.name]),
+            step("comp.new", name=name, width=width, height=height, frameRate=float(rate), duration=duration),
+            step("layer.addItem", item="$1.items.0", time=-float(start / rate), **{"in": 0, "out": duration}),
+        ])]
+        expected = []
+        follow = {}
+        for number, segment in enumerate(segments, start=1):
+            layer = f"Measured transform {number}"
+            bounds = (float(segment[0][0] / rate), float((segment[-1][0] + 1) / rate))
+            follow[layer] = bounds
+            build.extend([step("layer.newNull", name=layer),
+                          step("layer.timing", layers=[layer], **{"in": bounds[0], "out": bounds[1]})])
+            rotation = None
+            paths = ["transform/position", "transform/rotation", "transform/scale"]
+            keys = {path: [] for path in paths}
+            for frame, sample in segment:
+                angle = sample["rotationDegrees"]
+                rotation = angle if rotation is None else angle + 360 * round((rotation - angle) / 360)
+                for path, value in zip(paths, ([*sample["points"][4], 0], rotation, [*sample["scalePercent"], 100])):
+                    time = float(frame / rate)
+                    build.append(step("prop.addKey", layer=layer, path=path, value=value, time=time, timeBase="comp"))
+                    keys[path].append((time, value))
+            expected.extend((layer, path, keys[path]) for path in paths)
+        build.append(step("comp.info", comp=name))
+        constructed = run("build", build, "--empty", "--save-as", str(project))
+        readback = [step("footage.check", wait=True), step("comp.info", comp=name)]
+        readback.extend(step("prop.get", layer=layer, path=path) for layer, path, _ in expected)
+        reopened = run("reopen", readback, "--project", str(project))
+        footage, composition = reopened[:2]
+        if footage["missing"] or footage.get("errors") or footage.get("unverified") or composition != constructed[-1]:
+            raise ValueError("Reopened EffectCraft tracking project changed or footage is unavailable")
+        if ((composition["width"], composition["height"]) != (width, height)
+                or abs(composition["frameRate"] - float(rate)) > 1e-7 or abs(composition["duration"] - duration) > 1e-6):
+            raise ValueError("Reopened EffectCraft track raster or cadence changed")
+        native_layers = {row["name"]: row for row in composition["layers"]}
+        for layer, (first, end) in {**follow, copied.name: (0, duration)}.items():
+            row = native_layers[layer]
+            if abs(row["in"] - first) > 1e-6 or abs(row["out"] - end) > 1e-6:
+                raise ValueError(f"Reopened EffectCraft track range changed: {layer}")
+        if abs(native_layers[copied.name]["start"] + float(start / rate)) > 1e-6 or sha256_file(copied) != digest:
+            raise ValueError("Tracked plate source range or packaged bytes changed")
+        stored = json.loads(project.read_text(encoding="utf-8"))["items"]
+        plate = next(row for row in stored[str(composition["id"])]["kind"]["layers"]
+                     if row["id"] == native_layers[copied.name]["id"])
+        linked_path = stored[str(plate["source"]["item"])]["kind"]["path"]
+        if (workspace / linked_path).resolve() != copied:
+            raise ValueError("Reopened EffectCraft track references a different plate")
+
+        def matches(actual, value):
+            if isinstance(value, list):
+                return isinstance(actual, list) and len(actual) == len(value) and all(
+                    matches(a, b) for a, b in zip(actual, value))
+            return isinstance(actual, (int, float)) and abs(actual - value) <= 1e-5
+
+        for (layer, path, wanted), actual in zip(expected, reopened[2:], strict=True):
+            if len(actual["keys"]) != len(wanted) or any(
+                not matches(key["compTime"], time) or not matches(key["value"], value)
+                for key, (time, value) in zip(actual["keys"], wanted)
+            ):
+                raise ValueError(f"Reopened EffectCraft keys changed: {layer} {path}")
+        status.update(status="REOPENED_PROPERTIES_VERIFIED", projectSha256=sha256_file(project),
+                      editableSpans=len(follow), editableKeys=sum(len(keys) for _, _, keys in expected))
+    except (OSError, KeyError, TypeError, ValueError, RuntimeError, StopIteration) as exc:
+        if status["status"] == "EXECUTING":
+            status["status"] = "REJECTED"
+        status["error"] = str(exc)
+    write_json(status_path, status)
+    return status
+
+
 def camera_ae_transform(sample, width, height, baseline_px, previous_angles=None):
     rotation = sample["rotationWorldToCamera"]
     # Transpose to camera-to-world and decompose Rz @ Ry @ Rx, using the
@@ -472,6 +596,8 @@ def main(argv=None):
     parser.add_argument("--ae-plan", type=Path)
     parser.add_argument("--ae-project", type=Path)
     parser.add_argument("--execute-ae", action="store_true", help="Execute and verify the native plan in a disposable host")
+    parser.add_argument("--effectcraft-job", type=Path, help="Save editable similarity keys inside a crafting-first job")
+    parser.add_argument("--effectcraft-timeout", type=float, default=240)
     parser.add_argument("--ae-timeout", type=float, default=240)
     parser.add_argument("--camera-baseline-px", type=float, default=1000,
                         help="AE scene units per unit of the recovered relative camera baseline")
@@ -495,6 +621,9 @@ def main(argv=None):
             raise ValueError("AE plan and project paths must be supplied together")
         if args.execute_ae and (not args.ae_plan or not 0 < args.ae_timeout <= 3600):
             raise ValueError("Native execution requires an AE plan, new project and a timeout within (0,3600]")
+        if args.effectcraft_job and (args.ae_plan or args.mode != "similarity"
+                                     or not 0 < args.effectcraft_timeout <= 3600):
+            raise ValueError("EffectCraft export requires similarity mode and its own timeout within (0,3600]")
         executable = find_adobe_tool("afterfx") if args.execute_ae else None
         if args.execute_ae and not executable:
             raise ValueError("Native execution requires an installed After Effects host")
@@ -582,10 +711,16 @@ def main(argv=None):
                     native.update(status="REOPENED_PROPERTIES_VERIFIED", projectSha256=sha256_file(project))
                 except (ValueError, KeyError, OSError) as exc:
                     native.update(status=receipt.get("outcome", "FAILED"), error=str(exc))
+        if args.effectcraft_job and accepted >= 2:
+            report["effectCraft"] = effectcraft_similarity(args.effectcraft_job.resolve(strict=True), source, digest,
+                                                            args.start, len(rows), rate, width, height, segments,
+                                                            args.effectcraft_timeout)
         write_json(outputs[0], report)
-        print(json.dumps({k: report[k] for k in ("state", "frameCount", "observedSpans", "reacquisitions")},
-                         ensure_ascii=False))
+        fields = ("state", "frameCount", "observedSpans", "reacquisitions", "effectCraft")
+        print(json.dumps({key: report[key] for key in fields if key in report}, ensure_ascii=False))
         native_ok = not args.execute_ae or report.get("afterEffects", {}).get("status") == "REOPENED_PROPERTIES_VERIFIED"
+        if args.effectcraft_job:
+            native_ok = report.get("effectCraft", {}).get("status") == "REOPENED_PROPERTIES_VERIFIED"
         return 0 if report["state"] == "COMPLETE" and native_ok else 2
     except (OSError, ValueError, KeyError, RuntimeError, ZeroDivisionError, subprocess.SubprocessError) as exc:
         print(json.dumps({"state": "ERROR", "error": str(exc)}, ensure_ascii=False), file=sys.stderr)

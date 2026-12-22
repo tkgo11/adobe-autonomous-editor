@@ -80,6 +80,9 @@ def selected_master(job, reconstruction):
     if sha256_file(comparison) != selected.get("comparisonSha256"):
         raise ValueError("Reconstruction comparison is missing its verified digest or has changed")
     project, master = (contained(job, native[key]) for key in ("project", "render"))
+    expected_extension = {"after_effects": ".aep", "filmcraft": ".fcproj"}.get(native.get("engine", "after_effects"))
+    if project.suffix.lower() != expected_extension:
+        raise ValueError("Native project extension differs from the verified engine")
     if any(sha256_file(file) != native.get(key) for file, key in (
             (project, "projectSha256"), (master, "renderSha256"))):
         raise ValueError("Native project or master changed after reconstruction")
@@ -214,7 +217,7 @@ def deliver(job, brief, reconstruction, ffmpeg, ffprobe, timeout):
     if any(video.get(tag) != brief["qc"][key] for key, tag in tag_targets.items() if key in brief["qc"]):
         raise ValueError("Native master does not have the requested color encoding")
     pq = brief["qc"].get("colorTransfer") == "smpte2084"
-    if pq and (native["projectColor"]["bitsPerChannel"] < 16 or pixel_depth(ffprobe, video, timeout) < 10):
+    if pq and (native.get("projectColor", {}).get("bitsPerChannel", 0) < 16 or pixel_depth(ffprobe, video, timeout) < 10):
         raise ValueError("PQ delivery requires a high-bit-depth native project and at least a 10-bit master")
     master_grid = frame_grid(ffprobe, master, video, rate, count, timeout)
     if not master_grid["ok"]:

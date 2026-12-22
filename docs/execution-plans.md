@@ -30,6 +30,20 @@ Assertions address fields with JSON Pointer. Supported operators are `eq`, `coun
 
 A fallback inherits the parent's acceptance criteria. A mutation can try another engine after confirmed non-dispatch, such as an unavailable executable. A transport timeout, rejected unconfirmed mutation, or failed postcondition stops execution with `UNKNOWN_OUTCOME`. Any fallback-specific verifier adds evidence to the inherited check.
 
+Use `acceptance` for portable checks when candidates produce different editable project formats. With this field, the primary and every fallback must pass the common acceptance checks. Each candidate can add its own `verify` checks for its native project or engine-specific evidence. Plans with only `verify` inherit those checks on fallback as before.
+
+FilmCraft and EffectCraft structured actions use `engine`, a catalog command ID in `op`, and an `args` object with `params` and the command's applicable job-local `project` or `checkpoint`. Query the `find_crafting_commands` MCP tool for the job's initialized catalogs and command schemas. The executor checks the trusted binary and its current catalog before dispatching a managed command. A command can appear in discovery before it has a locally audited execution contract. Supply a durable artifact check for each declared output and a native read-only inspection with assertions for the saved checkpoint. Legacy local argument lists require the explicit `--allow-crafting-argv` operator flag.
+
+Use the `inspect_crafting` MCP tool for managed read-only commands on job-local checkpoints. Inspection and catalog tools both enforce the initialized editor policy. Write operations use the execution plan and its journal.
+
+Run the Windows-compatible, opt-in dispatcher smoke with the state directory containing both official CLI installations.
+
+```text
+python tests/structured_crafting_smoke.py --state-dir PATH_TO_MACHINE_STATE
+```
+
+On Windows with FilmCraft CLI 0.21.1 and EffectCraft CLI 0.27.0, the smoke reopened both native checkpoints and checked their names and dimensions before confirming journaled resume. It also interrupted the executor after a real FilmCraft save and reconciled the checkpoint on restart. A separate run intentionally failed the reopened width assertion and verified that the alternate engine stayed undispatched across resume.
+
 ## Resume
 
 The job's SQLite journal records mutation intent before dispatch and commits verified evidence immediately. A kernel-managed lock serializes executors for the same job. The default operation key identifies the plan path and action index. Supply a stable `idempotencyKey` when preparing resumable operations across plan moves. Reusing a key with a different action or editor policy fails before execution. Rerunning the same plan reads the journal and skips verified operations.

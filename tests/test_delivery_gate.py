@@ -39,7 +39,7 @@ class DeliveryTests(unittest.TestCase):
             **overrides,
         }))
 
-    def record_real_plan(self):
+    def record_real_plan(self, *additional_actions):
         if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
             self.skipTest("FFmpeg and FFprobe required")
         plan = self.job / "plans/create.json"
@@ -53,7 +53,7 @@ class DeliveryTests(unittest.TestCase):
             "verify": [{"engine": "artifact", "path": str(self.video),
                         "assertions": [{"path": "/exists", "op": "eq", "value": True},
                                        {"path": "/size", "op": "gte", "value": 1}]}],
-        }]}))
+        }, *additional_actions]}))
         result = subprocess.run([
             sys.executable, str(ROOT / "runtime/execute_plan.py"), str(plan), "--job-root", str(self.job),
             "--skill-root", str(ROOT), "--allow-shell",
@@ -145,6 +145,56 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(report["technicalStatus"], "FAIL")
         self.assertIn("width", report["deliverables"][0]["failedChecks"])
+
+    def test_decoded_frame_grid_and_sample_count_are_enforced(self):
+        self.record_real_plan()
+        self.spec.write_text(json.dumps({
+            "fps": "25/1", "frameCount": 25, "constantFrameGrid": True,
+            "minimumBitDepth": 8, "continuousAudioClock": True,
+        }))
+        code, report = self.gate()
+        self.assertEqual(code, 0, report)
+        qc = json.loads(Path(report["deliverables"][0]["qcReport"]["path"]).read_text())
+        checks = {row["name"]: row for row in qc["checks"]}
+        self.assertEqual(checks["frameCount"]["actual"], 25)
+        samples = checks["continuousAudioClock"]["actual"]["samplesPerChannel"]
+        self.assertGreaterEqual(samples, 48000)
+        self.spec.write_text(json.dumps({"audioSamplesPerChannel": samples + 1, "minimumBitDepth": 10,
+                                         "alphaRequired": True, "frameCount": 26}))
+        code, report = self.gate()
+        self.assertEqual(code, 2, report)
+        self.assertEqual(set(report["deliverables"][0]["failedChecks"]),
+                         {"frameCount", "minimumBitDepth", "alphaRequired", "audioSamplesPerChannel"})
+
+    def test_effectcraft_native_delivery_reopens_editable_layers(self):
+        executable = shutil.which("effectcraft-cli")
+        if not executable:
+            self.skipTest("EffectCraft CLI required on PATH")
+        project = self.job / "renders/editable.ecproj"
+        self.record_real_plan({
+            "engine": "shell",
+            "argv": [executable, "run", "comp.new", json.dumps({"name": "Editable", "width": 160, "height": 90,
+                                                               "frameRate": 25, "duration": 1}),
+                     "layer.newSolid", json.dumps({"name": "Patch", "width": 160, "height": 90, "color": [1, 0, 0]}),
+                     "--empty", "--save-as", str(project), "--json"],
+            "verify": {"engine": "artifact", "path": str(project),
+                       "assertions": [{"path": "/size", "op": "gte", "value": 1}]},
+        })
+        self.set_contract(nativeProjectRequired=True, nativeProjects=[{
+            "path": "renders/editable.ecproj", "assertions": [
+                {"path": "/activeComp/name", "op": "eq", "value": "Editable"},
+                {"path": "/activeComp/layers/0/name", "op": "eq", "value": "Patch"},
+            ],
+        }])
+        code, report = self.gate()
+        self.assertEqual(code, 0, report)
+        native = report["nativeProjects"][0]
+        self.assertEqual(native["project"]["sha256"], hashlib.sha256(project.read_bytes()).hexdigest())
+        self.assertEqual(native["readback"]["activeComp"]["layers"][0]["type"], "Solid")
+        (self.job / "plans/init_state.json").write_text('{"editor_priority":"adobe-only"}')
+        code, blocked = self.gate()
+        self.assertEqual(code, 2, blocked)
+        self.assertIn("crafting-first policy", blocked["error"])
 
     def test_missing_journal_and_path_escape_never_receive_success(self):
         self.report.write_text(json.dumps({"ok": True, "status": "PLAN_VERIFIED", "results": []}))

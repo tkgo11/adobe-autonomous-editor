@@ -23,7 +23,7 @@ from managed_release import sha256_file
 from media_evidence import (LOCAL_INPUT, MAX_DECODED_FRAMES as MAX_FRAMES, decoded_frame_count, first_stream,
                             probe_media, stream_map, write_json)
 from platform_support import find_adobe_tool
-from produce_multicut import MAX_SEGMENTS, MAX_SOURCES, load_edit_spec, normalize_spec, resolve_sources
+from produce_multicut import MAX_SEGMENTS, MAX_SOURCES, load_edit_spec, normalize_spec, produce as produce_filmcraft, resolve_sources
 from produce_single_camera import checked_directory
 from reference_grade import fit_shots, native_levels
 from reference_audio import infer_stem_mix
@@ -1168,6 +1168,81 @@ def finish_delivery(args, brief, reconstruction):
     return report
 
 
+def reconstruct_filmcraft(args):
+    """Use the measured straight-cut plan to build and assess an editable timeline."""
+    job = args.job_root.resolve(strict=True)
+    plans = checked_directory(job / "plans")
+    state = read_object(contained(job, plans / "init_state.json"))
+    if state.get("editor_priority") != "crafting-first":
+        raise ValueError("FilmCraft reference reconstruction requires crafting-first")
+    brief = load_brief(args.delivery_brief) if args.delivery_brief else None
+    analysis = analyze(args.ffmpeg, args.ffprobe, args.reference, args.source,
+                       args.cut_threshold, args.match_threshold, semantic=semantic_options(args))
+    report = {"ok": False, "status": "RECONSTRUCTION_UNRESOLVED", "engine": "filmcraft",
+              "analysis": analysis, "creativeReview": "NOT_RUN", "attempts": []}
+    try:
+        edit = cut_spec(analysis, allow_semantic=args.allow_semantic_substitutions)
+        source_data = {row["path"]: row for row in analysis["observed"]["sources"]}
+        selected = [source_data[row["path"]] for row in edit["sources"]]
+        reference = analysis["observed"]["reference"]
+        for item in [reference, *selected]:
+            video = next(stream for stream in item["streams"] if stream["index"] == item["videoStream"])
+            if (item["width"], item["height"]) != (reference["width"], reference["height"]):
+                raise ValueError("FilmCraft reconstruction requires source rasters matching the reference")
+            if video.get("color_transfer") in {"smpte2084", "arib-std-b67"}:
+                raise ValueError("FilmCraft reference assembly currently delivers SDR ProRes/PCM")
+        if brief and (brief["qc"].get("colorTransfer") in {"smpte2084", "arib-std-b67"}
+                      or brief["qc"].get("alphaRequired") is True):
+            raise ValueError("Select a render path supporting the requested HDR or alpha master")
+    except ValueError as exc:
+        return {**report, "reason": str(exc)}
+
+    work = Path(tempfile.mkdtemp(prefix="reference-filmcraft-", dir=plans))
+    spec_path = work / "edit-spec.json"
+    write_json(spec_path, edit)
+    attempt = {"engine": "filmcraft", "cutSpec": str(spec_path)}
+    report["attempts"].append(attempt)
+    cut = produce_filmcraft(job, spec_path, args.timeout, master_format="prores",
+                            intermediate_evidence=tuple(args.intermediate_evidence))
+    production_evidence = Path(cut["workspace"]) / "production-evidence.json"
+    attempt["production"] = str(production_evidence)
+    if not cut["ok"]:
+        attempt["error"] = cut["error"]
+        return report
+
+    # Cross-check the source bytes used to infer frame offsets against those
+    # actually copied into the project, then measure the decoded render.
+    for row in cut["sources"]:
+        if row["sha256"] != source_data[row["original"]]["sha256"]:
+            return {**report, "reason": "A selected source changed after reference analysis"}
+    if sha256_file(Path(reference["path"])) != reference["sha256"]:
+        return {**report, "reason": "Reference changed after analysis"}
+    project, render = (Path(cut[key]) for key in ("project", "render"))
+    render_digest = next(row["sha256"] for row in cut["artifacts"] if row["path"] == str(render))
+    project_digest = next(row["sha256"] for row in cut["artifacts"] if row["path"] == str(project))
+    metrics = compare(args.ffmpeg, args.ffprobe, args.reference, render)
+    comparison = work / "comparison.json"
+    write_json(comparison, metrics)
+    attempt.update(comparison=str(comparison), comparisonSha256=sha256_file(comparison),
+                   **fidelity_checks(metrics, args.max_frame_rgb_error, args.max_audio_rmse))
+    if (sha256_file(render) != render_digest or sha256_file(project) != project_digest
+            or sha256_file(Path(reference["path"])) != reference["sha256"]):
+        return {**report, "reason": "An input or output changed during reference comparison"}
+    attempt["native"] = {
+        "status": "NATIVE_CUT_VERIFIED", "engine": "filmcraft", "project": str(project), "render": str(render),
+        "projectSha256": project_digest, "renderSha256": render_digest,
+        "sourceEvidence": str(production_evidence), "sourceEvidenceSha256": sha256_file(production_evidence),
+        "decodedVideoFrames": cut["timeline"]["durationFrames"],
+    }
+    report["limitations"] = ["The editable FilmCraft recipe assembles contiguous 1x cuts and their linked source audio.",
+                             "The delivery candidate uses SDR ProRes HQ and PCM. Creative, grade and multitrack audio repair remain separate."]
+    if attempt["videoPassed"] and attempt["audioPassed"]:
+        report.update(ok=True, status="FIDELITY_LIMITS_MET", selectedAttempt=1)
+        if brief:
+            return finish_delivery(args, brief, report)
+    return report
+
+
 def semantic_options(args):
     checkpoint = getattr(args, "semantic_checkpoint", None)
     if checkpoint is None:
@@ -1220,12 +1295,24 @@ def main():
     loop.add_argument("--match-threshold", type=float, default=10)
     loop.add_argument("--max-frame-rgb-error", type=float, required=True)
     loop.add_argument("--max-audio-rmse", type=float, required=True)
+    film = commands.add_parser("reconstruct-filmcraft", help="Infer, assemble and compare a FilmCraft straight-cut timeline")
+    film.add_argument("reference", type=Path)
+    film.add_argument("--source", type=Path, action="append", required=True)
+    film.add_argument("--job-root", type=Path, required=True)
+    film.add_argument("--timeout", type=float, default=600)
+    film.add_argument("--delivery-brief", type=Path)
+    film.add_argument("--intermediate-evidence", type=Path, action="append", default=[],
+                      help="Verified same-job interchange receipt for an included source")
+    film.add_argument("--cut-threshold", type=float, default=42)
+    film.add_argument("--match-threshold", type=float, default=10)
+    film.add_argument("--max-frame-rgb-error", type=float, required=True)
+    film.add_argument("--max-audio-rmse", type=float, required=True)
     resume = commands.add_parser("resume-delivery", help="Deliver an unchanged, previously verified native master")
     resume.add_argument("receipt", type=Path)
     resume.add_argument("--job-root", type=Path, required=True)
     resume.add_argument("--delivery-brief", type=Path, required=True)
     resume.add_argument("--timeout", type=float, default=600)
-    for command in (analysis, loop):
+    for command in (analysis, loop, film):
         command.add_argument("--semantic-checkpoint", type=Path, help="Local OpenCLIP .safetensors weights")
         command.add_argument("--semantic-model", default="ViT-B-32")
         command.add_argument("--semantic-min-similarity", type=float, default=0.82)
@@ -1241,13 +1328,13 @@ def main():
         command.add_argument("--working-space", help="Exact native AE working color profile name")
         command.add_argument("--render-engine", choices=("queue", "queue-serial", "aerender-serial", "ame-dynamic-link"))
         command.add_argument("--dynamic-link-preset", type=Path, help="Local EPR for ame-dynamic-link")
-    for command in (analysis, comparison, loop, resume):
+    for command in (analysis, comparison, loop, film, resume):
         command.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     try:
-        if args.command in {"render-ae", "reconstruct-ae", "resume-delivery"}:
+        if args.command in {"render-ae", "reconstruct-ae", "reconstruct-filmcraft", "resume-delivery"}:
             if not math.isfinite(args.timeout) or not 0 < args.timeout <= 3600:
-                raise ValueError("After Effects timeout must be within (0,3600] seconds")
+                raise ValueError("Timeout must be within (0,3600] seconds")
             restore_job_media_path(args.job_root / "analysis/environment.json")
             args.ffmpeg, args.ffprobe = args.ffmpeg or shutil.which("ffmpeg"), args.ffprobe or shutil.which("ffprobe")
         if args.command == "render-ae":
@@ -1269,13 +1356,13 @@ def main():
             publish_new(args.out, report)
             print(json.dumps({"ok": report["ok"], "status": report["status"], "report": str(args.out)}))
             return 0 if report["ok"] else 2
-        if args.command in {"analyze", "reconstruct-ae"}:
+        if args.command in {"analyze", "reconstruct-ae", "reconstruct-filmcraft"}:
             if not 0 < args.cut_threshold <= 255 or not 0 < args.match_threshold <= 16:
                 raise ValueError("Cut threshold must be in (0,255] and match threshold in (0,16]")
-        if args.command == "reconstruct-ae":
+        if args.command in {"reconstruct-ae", "reconstruct-filmcraft"}:
             if not 0 <= args.max_frame_rgb_error <= 255 or not 0 <= args.max_audio_rmse <= 2:
                 raise ValueError("Fidelity limits must be within [0,255] for RGB and [0,2] for audio")
-            report = reconstruct(args)
+            report = reconstruct_filmcraft(args) if args.command == "reconstruct-filmcraft" else reconstruct(args)
             publish_new(args.out, report)
             print(json.dumps({"ok": report["ok"], "status": report["status"], "report": str(args.out)}))
             return 0 if report["ok"] else 2

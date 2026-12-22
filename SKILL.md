@@ -9,7 +9,7 @@ description: Fully autonomous AI video-editing director and execution skill. Use
 
 Turn **footage/assets + a natural-language brief** into a finished, editable video production with minimal or zero user intervention.
 
-The default editor policy is `crafting-first`: use the command-line versions of **FilmCraft** and **EffectCraft** from the [Crafting Apps catalog](https://getartcraft.com/apps). Do not use unrelated Crafting Apps. Use Adobe Premiere Pro or After Effects only for an operation whose required capability is absent, broken, or fails verification in the matching Crafting App.
+The default `crafting-first` policy prefers **FilmCraft** for editorial work and **EffectCraft** for VFX. Read the initialized binary and command catalog before selecting a surface. Choose Adobe Premiere Pro or After Effects when the native operation is unavailable or the executor confirms it never dispatched. An uncertain mutation requires reconciliation before another attempt. The `adobe-only` policy excludes both Crafting Apps.
 
 The user is the client, not the operator. Do not ask the user to perform timeline edits, click menus, install routine dependencies manually, choose codecs, select tracks, create compositions, tune effect values, troubleshoot panels, or review intermediate technical states unless an external permission/license/credential decision truly cannot be made safely without them.
 
@@ -81,6 +81,11 @@ This skill ships a real local control plane under `runtime/`; do not treat the s
 
 - `runtime/initialize.py` — executable preflight and capability state writer.
 - `runtime/crafting_apps.py` — official FilmCraft/EffectCraft CLI discovery, verified release installation, probing, and invocation.
+- Read `plans/capability_matrix.json` or use MCP `find_crafting_commands` for the installed versions' native IDs and full advertised parameter descriptions. Use `inspect_crafting` for bounded readback and structured execution plans for mutations. A catalog row's enabled flag applies to its probe context. Use native reopen and decoded media evidence for production acceptance.
+- Use `runtime/composite_green_screen.py` for editable EffectCraft chroma key on a supported local job, and `runtime/track_motion.py --effectcraft-job` for measured similarity keys. Preserve occlusion gaps and retain the native project and the sources.
+- Use `runtime/reconstruct_reference.py reconstruct-filmcraft` for reference-guided contiguous cuts with a measured SDR ProRes/PCM candidate. Preserve unresolved shots and audio differences in the report. The existing After Effects reconstruction and AME Dynamic Link routes remain available.
+- Use `runtime/prepare_intermediate.py` when an editable interchange route cannot carry the required properties. Feed its receipt to FilmCraft with `--intermediate-evidence`. Check the handoff's color, alpha, clock and conversion report before downstream assembly.
+- Consult the [multi-engine verification record](docs/testing/multi-engine-production.md) before relying on a specific release, workflow or delivery format.
 - `runtime/orchestrator.py` — authenticated loopback broker. Premiere UXP connects as a WebSocket client on port 8765; controllers connect on 8766.
 - `runtime/rpc_client.py` — direct Premiere RPC client.
 - `templates/premiere-uxp/` — installable UXP bridge with explicit handlers for project, sequence, timeline, effects, transitions, MOGRT, AE-comp import and export operations.

@@ -5,7 +5,7 @@ The edit specification selects source frame ranges (start inclusive, end exclusi
 and an optional cross dissolve at every cut. Sources must share one video/audio
 format so the sequence settings come from a single conform target. The producer
 reopens the editable project, verifies every clip identity and source range, renders
-H.264/AAC, and measures the deliverable again with the shared QC engine.
+H.264/AAC or ProRes HQ/PCM, and measures the deliverable with the shared QC engine.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ import tempfile
 from crafting_apps import discover, run_cli
 from managed_release import job_machine_state, sha256_file
 from media_evidence import first_stream, probe_media, write_json
+from prepare_intermediate import verified_handoff
 from produce_single_camera import checked_directory, run_qc, source_properties
 from toolchain import restore_job_media_path
 
@@ -258,7 +259,15 @@ def _source_signature(properties: dict) -> tuple:
     return (properties["width"], properties["height"], properties["rate"], properties["sampleRate"])
 
 
-def produce(job: Path, spec_path: Path, timeout: float = 600) -> dict:
+def produce(job: Path, spec_path: Path, timeout: float = 600, *, master_format: str = "h264",
+            intermediate_evidence: tuple[Path, ...] = ()) -> dict:
+    formats = {
+        "h264": (".mp4", "aac", []),
+        "prores": (".mov", "pcm_s24le", ["--preset", "Apple ProRes 422 HQ"]),
+    }
+    if master_format not in formats:
+        raise ValueError(f"Unsupported FilmCraft master format: {master_format}")
+    extension, audio_codec, export_settings = formats[master_format]
     job = Path(job).resolve(strict=True)
     spec_path = Path(spec_path)
     spec = load_edit_spec(spec_path)
@@ -270,6 +279,10 @@ def produce(job: Path, spec_path: Path, timeout: float = 600) -> dict:
     if state.get("editor_priority") != "crafting-first":
         raise ValueError("Multi-cut FilmCraft production requires crafting-first")
     original_sources = resolve_sources(spec, spec_path)
+    handoffs = [verified_handoff(job, path) for path in intermediate_evidence]
+    handoff_inputs = {Path(row["output"]["path"]): row for row in handoffs}
+    if len(handoff_inputs) != len(handoffs) or not handoff_inputs.keys() <= set(original_sources):
+        raise ValueError("Provide one interchange receipt per included handoff source")
     restore_job_media_path(job / "analysis/environment.json")
     ffmpeg, ffprobe = shutil.which("ffmpeg"), shutil.which("ffprobe")
     if not ffmpeg or not ffprobe:
@@ -284,12 +297,14 @@ def produce(job: Path, spec_path: Path, timeout: float = 600) -> dict:
     media_dir = checked_directory(work / "media", create=True)
     evidence = work / "production-evidence.json"
     project = work / "cut.fcproj"
-    output = work / "render.mp4"
+    output = work / ("render" + extension)
     spec_copy = work / "edit-spec.json"
     spec_out = work / "delivery-spec.json"
     qc_path = work / "qc.json"
     record = {"ok": False, "status": "EXECUTING", "workspace": str(work),
               "creativeReview": "NOT_RUN", "adobeNativeProject": "NOT_PRODUCED", "commands": []}
+    if handoffs:
+        record["interchangeInputs"] = handoffs
     write_json(evidence, record)
     write_json(spec_copy, spec)
 
@@ -298,7 +313,8 @@ def produce(job: Path, spec_path: Path, timeout: float = 600) -> dict:
         write_json(evidence, record)
         result = run_cli(cli, list(arguments), timeout=timeout, cwd=str(work))
         if result["ok"] is not True:
-            raise RuntimeError(f"FilmCraft command failed: {result.get('error') or result.get('stderr')}")
+            detail = result.get("stderr", "").strip() or result.get("error")
+            raise RuntimeError(f"FilmCraft command failed: {detail[-4000:]}")
         if not json_result:
             return result["stdout"].strip()
         if not isinstance(result["json"], dict):
@@ -307,6 +323,9 @@ def produce(job: Path, spec_path: Path, timeout: float = 600) -> dict:
 
     try:
         source_hashes = {str(path): sha256_file(path) for path in original_sources}
+        for path, handoff in handoff_inputs.items():
+            if source_hashes[str(path)] != handoff["output"]["sha256"]:
+                raise ValueError("Handoff media changed before FilmCraft assembly")
         packaged, sources, properties_rows = [], [], []
         for index, source in enumerate(original_sources):
             saved = media_dir / f"source-{index + 1:02d}{source.suffix.lower()}"
@@ -320,6 +339,8 @@ def produce(job: Path, spec_path: Path, timeout: float = 600) -> dict:
         for index, saved in enumerate(packaged):
             filmcraft_probe = invoke("probe", str(saved))
             properties = measure_source(ffprobe, filmcraft_probe, saved)
+            if master_format == "prores" and properties["sampleRate"] != 48000:
+                raise ValueError("The FilmCraft ProRes master preset requires 48 kHz sources")
             if properties_rows and _source_signature(properties) != _source_signature(properties_rows[0]):
                 raise ValueError("All sources must share resolution, frame rate and audio sample rate")
             properties_rows.append(properties)
@@ -412,15 +433,21 @@ def produce(job: Path, spec_path: Path, timeout: float = 600) -> dict:
         record["timeline"]["transitionIds"] = transition_ids
 
         total_frames = record["timeline"]["durationFrames"]
-        rendered = invoke(*opened, "export", str(output), "--format", "h264", "--gpu-rendering", "off")
+        rendered = invoke(*opened, "export", str(output), "--format", master_format, "--gpu-rendering", "off", *export_settings)
         if rendered.get("offlineMedia") != [] or (rendered.get("result") or {}).get("frames") != total_frames:
             raise ValueError("Render has offline media or an incorrect native frame count")
-        spec_out_data = {"videoRequired": True, "audioRequired": True, "videoCodec": "h264", "audioCodec": "aac",
+        spec_out_data = {"videoRequired": True, "audioRequired": True, "videoCodec": master_format, "audioCodec": audio_codec,
                          "width": properties_rows[0]["width"], "height": properties_rows[0]["height"],
                          "fps": str(rate), "fpsTolerance": 0,
                          "duration": float(Fraction(total_frames) / rate),
                          "durationTolerance": max(0.035, float(1 / rate)),
                          "sampleRate": properties_rows[0]["sampleRate"]}
+        if master_format == "prores":
+            spec_out_data.update(frameCount=total_frames, constantFrameGrid=True,
+                                 minimumBitDepth=10, continuousAudioClock=True)
+            sample_count = Fraction(total_frames * properties_rows[0]["sampleRate"]) / rate
+            if sample_count.denominator == 1:
+                spec_out_data["audioSamplesPerChannel"] = sample_count.numerator
         write_json(spec_out, spec_out_data)
         qc = run_qc(output, spec_out, qc_path, timeout)
         video = first_stream(qc["probe"]["data"], "video")
@@ -433,6 +460,9 @@ def produce(job: Path, spec_path: Path, timeout: float = 600) -> dict:
                 raise ValueError("Packaged source content changed during production")
         if sha256_file(Path(cli)) != record["filmcraft"]["sha256"]:
             raise ValueError("FilmCraft executable changed during production")
+        for handoff in handoffs:
+            if verified_handoff(job, Path(handoff["receipt"])) != handoff:
+                raise ValueError("An upstream asset or receipt changed during FilmCraft assembly")
         artifacts = (project, *packaged, output, spec_out, qc_path, spec_copy)
         record.update(ok=True, status="TECHNICAL_DELIVERY_VERIFIED", project=str(project),
                       render=str(output), qc=str(qc_path),
@@ -449,9 +479,12 @@ def main():
     parser.add_argument("--job-root", type=Path, required=True)
     parser.add_argument("--spec", type=Path, required=True)
     parser.add_argument("--timeout", type=float, default=600)
+    parser.add_argument("--master-format", choices=("h264", "prores"), default="h264")
+    parser.add_argument("--intermediate-evidence", type=Path, action="append", default=[])
     args = parser.parse_args()
     try:
-        record = produce(args.job_root, args.spec, args.timeout)
+        record = produce(args.job_root, args.spec, args.timeout, master_format=args.master_format,
+                         intermediate_evidence=tuple(args.intermediate_evidence))
     except (OSError, ValueError, KeyError, TypeError) as exc:
         record = {"ok": False, "status": "NOT_DISPATCHED", "error": str(exc)}
     print(json.dumps(record, ensure_ascii=False, indent=2))

@@ -20,6 +20,16 @@
     }
   },
   "$defs": {
+    "checks": {
+      "oneOf": [
+        { "$ref": "#/$defs/action" },
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/action" }
+        }
+      ]
+    },
     "action": {
       "type": "object",
       "required": ["engine"],
@@ -85,14 +95,10 @@
           "minimum": 0
         },
         "verify": {
-          "oneOf": [
-            { "$ref": "#/$defs/action" },
-            {
-              "type": "array",
-              "minItems": 1,
-              "items": { "$ref": "#/$defs/action" }
-            }
-          ]
+          "$ref": "#/$defs/checks"
+        },
+        "acceptance": {
+          "$ref": "#/$defs/checks"
         },
         "fallbacks": {
           "type": "array",
@@ -109,14 +115,28 @@
             "required": ["engine"]
           },
           "then": {
-            "required": ["argv"],
-            "properties": {
-              "argv": {
-                "type": "array",
-                "minItems": 1,
-                "items": { "type": ["string", "number"] }
+            "oneOf": [
+              {
+                "required": ["op", "args"],
+                "not": { "anyOf": [{ "required": ["argv"] }, { "required": ["cwd"] }] },
+                "properties": {
+                  "op": { "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:/-]*$" },
+                  "args": {
+                    "properties": {
+                      "params": { "type": "object" },
+                      "project": { "type": "string", "minLength": 1 },
+                      "checkpoint": { "type": "string", "minLength": 1 }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              {
+                "required": ["argv"],
+                "not": { "required": ["op"] },
+                "properties": { "argv": { "minItems": 1 } }
               }
-            }
+            ]
           }
         },
         {

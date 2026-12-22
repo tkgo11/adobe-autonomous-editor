@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 from contextlib import closing
 import hmac
 import json
@@ -19,7 +20,7 @@ from mcp.types import ToolAnnotations
 from starlette.responses import PlainTextResponse
 
 from execution_journal import Journal
-from operation_contracts import validate_action
+from operation_contracts import initialized_editor_policy, is_read_only, validate_action
 from rpc_client import call
 from control_surfaces import mcp_configuration
 
@@ -55,15 +56,26 @@ def _job_file(job: Path, relative_path: str) -> Path:
     return path
 
 
+def _job_document(job: Path, relative_path: str, *, optional=False) -> dict:
+    try:
+        with _job_file(job, relative_path).open("rb") as handle:
+            raw = handle.read(MAX_REPORT_BYTES + 1)
+    except FileNotFoundError:
+        if optional:
+            return {}
+        raise
+    if len(raw) > MAX_REPORT_BYTES:
+        raise ValueError("Job evidence exceeds size limit")
+    document = json.loads(raw)
+    if not isinstance(document, dict):
+        raise ValueError("Expected a job evidence object")
+    return document
+
+
 def _read_status(job: Path) -> JobStatus:
     try:
-        path = _job_file(job, "logs/execution-report.json")
-        with path.open("rb") as handle:
-            raw = handle.read(MAX_REPORT_BYTES + 1)
-        if len(raw) > MAX_REPORT_BYTES:
-            raise ValueError("Execution report exceeds size limit")
-        report = json.loads(raw)
-        if not isinstance(report, dict) or type(report.get("ok")) is not bool or not isinstance(report.get("results"), list):
+        report = _job_document(job, "logs/execution-report.json")
+        if type(report.get("ok")) is not bool or not isinstance(report.get("results"), list):
             raise ValueError("Invalid execution report")
     except FileNotFoundError:
         return {"state": "NOT_RECORDED", "operations": 0}
@@ -189,6 +201,86 @@ def create_server(job: Path, control_port: int, project_guid: str | None = None)
         matches = [{key: row[key] for key in fields if key in row} for row in rows[offset:offset + limit]]
         return {"ok": True, "total": len(rows), "matches": matches,
                 "nextOffset": offset + limit if offset + limit < len(rows) else None}
+
+    @server.tool(annotations=READ_ONLY, structured_output=True)
+    def find_crafting_commands(
+        engine: Literal["filmcraft", "effectcraft"],
+        query: str = "",
+        offset: int = 0,
+        limit: int = 20,
+        command: str | None = None,
+    ) -> dict[str, Any]:
+        """Read the job's initialized Crafting catalog. Supply a command ID for its full schema."""
+        if len(query) > 200 or (command is not None and not 1 <= len(command) <= 200) or offset < 0 or not 1 <= limit <= 50:
+            return {"ok": False, "errorCode": "INVALID_QUERY"}
+        try:
+            matrix = _job_document(job, "plans/capability_matrix.json", optional=True)
+            state = _job_document(job, "plans/init_state.json", optional=True)
+            policy = initialized_editor_policy(matrix, state)
+            if policy is None:
+                return {"ok": False, "errorCode": "JOB_NOT_INITIALIZED"}
+            if policy == "adobe-only":
+                return {"ok": False, "errorCode": "EDITOR_POLICY_EXCLUDES_ENGINE"}
+            observation = matrix.get("crafting_apps", {}).get(engine, {})
+            catalog = observation.get("catalog_probe", {})
+            definitions = catalog.get("commands")
+            if not observation.get("available") or not isinstance(definitions, dict):
+                return {"ok": False, "errorCode": "CRAFTING_CATALOG_UNAVAILABLE"}
+            if any(not isinstance(definition, dict) for definition in definitions.values()):
+                raise ValueError("Invalid Crafting catalog")
+        except (AttributeError, OSError, ValueError):
+            return {"ok": False, "errorCode": "INVALID_JOB_CAPABILITIES"}
+        origin = {"engine": engine, "version": observation.get("version"),
+                  "binarySha256": observation.get("binary_sha256"), "catalogSha256": catalog.get("catalog_sha256"),
+                  "source": "initialization"}
+        if command is not None:
+            if command not in definitions:
+                return {"ok": False, "errorCode": "UNKNOWN_COMMAND", **origin}
+            return {"ok": True, **origin, "id": command, "command": definitions[command]}
+        names = sorted(name for name in definitions if all(term in name.casefold() for term in query.casefold().split()))
+        fields = ("advertised", "enabled_in_probe_context", "managed", "independently_verified")
+        matches = [{"id": name, **{key: definitions[name][key] for key in fields if key in definitions[name]}}
+                   for name in names[offset:offset + limit]]
+        return {"ok": True, **origin, "total": len(names), "matches": matches,
+                "nextOffset": offset + limit if offset + limit < len(names) else None}
+
+    @server.tool(annotations=READ_ONLY, structured_output=True)
+    async def inspect_crafting(
+        engine: Literal["filmcraft", "effectcraft"],
+        command: str,
+        args: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Run a managed, read-only Crafting command on a job-local checkpoint."""
+        action = {"engine": engine, "op": command, "args": args, "timeout": 15}
+        try:
+            if not is_read_only(action):
+                return {"ok": False, "errorCode": "READ_ONLY_COMMAND_REQUIRED"}
+            validate_action(action, "inspect_crafting", strict=True)
+            matrix = _job_document(job, "plans/capability_matrix.json", optional=True)
+            state = _job_document(job, "plans/init_state.json", optional=True)
+            policy = initialized_editor_policy(matrix, state)
+            if policy != "crafting-first":
+                error = "EDITOR_POLICY_EXCLUDES_ENGINE" if policy == "adobe-only" else "JOB_NOT_INITIALIZED"
+                return {"ok": False, "errorCode": error}
+        except SystemExit:
+            return {"ok": False, "errorCode": "INVALID_OPERATION"}
+        except (AttributeError, OSError, ValueError):
+            return {"ok": False, "errorCode": "INVALID_JOB_CAPABILITIES"}
+
+        def inspect():
+            from execute_plan import Executor
+
+            executor = Executor(job, REGISTRY.parents[2], f"ws://127.0.0.1:{control_port}")
+            return executor.execute_action(action, probe=True)
+
+        try:
+            inspected = await asyncio.to_thread(inspect)
+        except (OSError, ValueError):
+            return {"ok": False, "errorCode": "CRAFTING_INSPECTION_UNAVAILABLE"}
+        if not inspected["ok"]:
+            return {"ok": False, "errorCode": "CRAFTING_INSPECTION_FAILED"}
+        detail = inspected["result"]
+        return {"ok": True, "version": detail["version"], "binarySha256": detail["binarySha256"], "result": detail["json"]}
 
     @server.resource("editor://job/execution", mime_type="application/json")
     def job_execution_resource() -> str:

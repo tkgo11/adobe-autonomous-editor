@@ -24,6 +24,7 @@ WINDOWS_PREMIERE_SCENARIOS = {
     "setEffectParam": "gaussian_blur_animation_hold_removal_render_reopen",
 }
 sys.path.insert(0, str(ROOT / "runtime"))
+from crafting_apps import MANAGED_COMMANDS, READ_ONLY_COMMANDS
 from operation_contracts import AFTER_EFFECTS_FIELDS, OPERATION_FIELDS, PREMIERE_READS
 
 
@@ -323,6 +324,52 @@ def runtime_entries():
     return entries
 
 
+def crafting_entries():
+    evidence = "docs/testing/multi-engine-production.md"
+    rows = [
+        ("filmcraft.managed", "FilmCraft", "runtime/crafting_apps.py", "PASS_HOST_SCOPED",
+         "0.21.1", "Typed CLI checkpoint and independent project reopen",
+         "Each managed command has a reviewed file and side-effect contract. Other native IDs remain discoverable."),
+        ("effectcraft.managed", "EffectCraft", "runtime/crafting_apps.py", "PASS_HOST_SCOPED",
+         "0.27.0", "Typed CLI checkpoint and independent composition reopen",
+         "Vendor schema descriptions require local type constraints before dispatch."),
+        ("crafting.native-mcp-inspect", "Crafting Apps", "runtime/crafting_apps.py#native_mcp_inspection",
+         "PASS_HOST_SCOPED", "FilmCraft 0.21.1, EffectCraft 0.27.0", "Native stdio tool discovery and project inspection",
+         "MCP integration exposes read-only discovery and inspections. Managed mutations use the executor."),
+        ("effectcraft.green-screen", "EffectCraft", "runtime/composite_green_screen.py", "PASS_HOST_SCOPED",
+         "0.27.0", "Editable Screen Color Key, alpha render, complete frame grid and measured foreground audio",
+         "Fixture covers tagged SDR and matched plates. Dedicated planar, roto and general relighting fixtures remain open."),
+        ("effectcraft.similarity-tracking", "EffectCraft", "runtime/track_motion.py", "PASS_HOST_SCOPED",
+         "0.27.0", "Editable native transform keys with unresolved occlusion spans",
+         "Fixture covers 2D similarity tracking. Native planar and camera solves require separate verification."),
+        ("filmcraft.reference-cuts", "FilmCraft", "runtime/reconstruct_reference.py", "PASS_HOST_SCOPED",
+         "0.21.1", "Reference-guided straight cuts, reopened source ranges and decoded A/V comparison",
+         "Requires constant-rate matched SDR sources. Creative substitutions and advanced edits need separate review."),
+        ("interop.mov-handoff", "Production orchestration", "runtime/prepare_intermediate.py", "PASS_HOST_SCOPED",
+         "FilmCraft 0.21.1, EffectCraft 0.27.0", "Lossless MOV stream copy and same-job FilmCraft source range handoff",
+         "Native timeline interchange and receiving-host alpha interpretation remain unverified."),
+        ("delivery.decoded-grid", "Delivery", "runtime/verify_delivery.py", "PASS_HOST_SCOPED",
+         "EffectCraft 0.27.0", "Native reopen and decoded frame, depth, color and audio-sample checks",
+         "Adobe project assertions require an existing managed close/reopen receipt."),
+    ]
+    entries = []
+    for cap_id, app, path, result, version, scenario, limitation in rows:
+        entry = {
+            "id": cap_id, "version": 1, "application": app, "category": "workflow", "name": scenario,
+            "supported_application_versions": {"tested": [version]}, "operating_systems": ["Windows"],
+            "permissions": ["Authorized local project and media"],
+            "implementation_references": [path], "implementation_status": "IMPLEMENTED_SCOPED",
+            "verification_status": result, "verification_strategy": scenario,
+            "evidence": [evidence], "remaining_limitations": [limitation],
+        }
+        if cap_id.endswith(".managed"):
+            engine = cap_id.split(".")[0]
+            entry["managed_command_ids"] = sorted(MANAGED_COMMANDS[engine])
+            entry["read_only_command_ids"] = sorted(READ_ONLY_COMMANDS[engine])
+        entries.append(entry)
+    return entries
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
@@ -338,7 +385,7 @@ def main():
         "https://ae-scripting.docsforadobe.dev/", "schemas/ae_action_plan.schema.json",
     )
     gaps = gap_entries()
-    runtime = runtime_entries()
+    runtime = runtime_entries() + crafting_entries()
     payload = {
         "schema_version": 1,
         "baseline": BASELINE,
@@ -350,6 +397,7 @@ def main():
                    "offline_runtime_contracts": sum(row["verification_status"] == "PASS_OFFLINE" for row in runtime)},
         "scope": "Tracked native declarations and known gap groups; user feature universe is still unbounded by host evidence",
         "advertised_external_catalog": "docs/audit/crafting-advertised-capabilities.json",
+        "current_crafting_catalog": "Per-job plans/capability_matrix.json from the trusted installed binaries",
         "capabilities": premiere + ae + runtime + gaps,
     }
     expected = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"

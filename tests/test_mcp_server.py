@@ -31,7 +31,10 @@ class MCPTests(unittest.IsolatedAsyncioTestCase):
             init = await session.initialize()
             self.assertEqual(init.server_info.name, "Adobe Autonomous Editor")
             listed = await session.list_tools()
-            self.assertEqual({tool.name for tool in listed.tools}, {"inspect_premiere", "job_execution_status", "find_capabilities", "computer_use_list_tools", "computer_use_call"})
+            self.assertEqual({tool.name for tool in listed.tools}, {
+                "inspect_premiere", "job_execution_status", "find_capabilities", "find_crafting_commands",
+                "inspect_crafting", "computer_use_list_tools", "computer_use_call",
+            })
             lookup = await session.call_tool("find_capabilities", {"query": "reference", "limit": 1})
             self.assertGreaterEqual(lookup.structured_content["total"], 3)
             self.assertEqual(len(lookup.structured_content["matches"]), 1)
@@ -56,6 +59,40 @@ class MCPTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("editor://capabilities", {str(resource.uri) for resource in resources.resources})
             evidence = await session.read_resource("editor://job/execution")
             self.assertIn('"operations":1', evidence.contents[0].text.replace(" ", ""))
+
+    async def test_crafting_tools_provide_schemas_and_enforce_editor_policy(self):
+        sys.path.insert(0, str(ROOT / "runtime"))
+        from mcp_server import create_server
+
+        server = create_server(self.job, 8766)
+        missing = await server.call_tool("find_crafting_commands", {"engine": "filmcraft"})
+        self.assertEqual(missing.structured_content["errorCode"], "JOB_NOT_INITIALIZED")
+        (self.job / "plans").mkdir()
+        matrix = self.job / "plans/capability_matrix.json"
+        command = {"advertised": True, "managed": False, "independently_verified": False,
+                   "input_schema": {"type": "object", "properties": {"name": {"type": "string"}}}}
+        capability = {"routing": {"policy": "crafting-first"}, "crafting_apps": {"filmcraft": {
+            "available": True, "version": "fixture", "catalog_probe": {"commands": {"sequence.create": command}},
+        }}}
+        matrix.write_text(json.dumps(capability), encoding="utf-8")
+        catalog = await server.call_tool("find_crafting_commands", {"engine": "filmcraft"})
+        self.assertEqual(catalog.structured_content["matches"][0]["id"], "sequence.create")
+        schema = await server.call_tool("find_crafting_commands", {
+            "engine": "filmcraft", "command": "sequence.create",
+        })
+        self.assertEqual(schema.structured_content["command"], command)
+        unsafe = await server.call_tool("inspect_crafting", {
+            "engine": "filmcraft", "command": "sequence.create", "args": {},
+        })
+        self.assertEqual(unsafe.structured_content["errorCode"], "READ_ONLY_COMMAND_REQUIRED")
+        capability["routing"]["policy"] = "adobe-only"
+        matrix.write_text(json.dumps(capability), encoding="utf-8")
+        denied = await server.call_tool("find_crafting_commands", {"engine": "filmcraft"})
+        self.assertEqual(denied.structured_content["errorCode"], "EDITOR_POLICY_EXCLUDES_ENGINE")
+        denied_read = await server.call_tool("inspect_crafting", {
+            "engine": "filmcraft", "command": "sequence.inspect", "args": {},
+        })
+        self.assertEqual(denied_read.structured_content["errorCode"], "EDITOR_POLICY_EXCLUDES_ENGINE")
 
     async def test_verified_status_requires_a_matching_read_only_journal_record(self):
         sys.path.insert(0, str(ROOT / "runtime"))

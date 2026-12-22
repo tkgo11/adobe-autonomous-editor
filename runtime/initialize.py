@@ -29,8 +29,8 @@ from job_files import open_job_log, write_text_atomically
 from asset_download import DownloadError, download, is_url, public_url, rights_record, safe_error_message, write_rights_report
 from source_inventory import fingerprint
 from crafting_apps import APPS as CRAFTING_APPS
-from crafting_apps import discover as discover_crafting_app
-from crafting_apps import install_video_clis, probe as probe_crafting_app
+from crafting_apps import discover_probe as discover_crafting_app
+from crafting_apps import install_video_clis
 from managed_release import fallback_state_directory, private_state_directory
 from package_bridge import package as package_bridge
 from platform_support import desktop_probe, find_adobe_tool, find_upia, launch_application, product_version, upia_install_command
@@ -152,7 +152,8 @@ def preferred_editors(editor_priority: str, crafting: dict, tools: dict) -> list
 def routing_rule(editor_priority: str) -> str:
     if editor_priority == "adobe-only":
         return "Use only installed Adobe Premiere Pro or After Effects capabilities; do not create FilmCraft or EffectCraft actions."
-    return "Use the matching Crafting App CLI first; use Adobe only when the required feature is unavailable or a verified Crafting Apps attempt fails."
+    return ("Prefer the matching Crafting App for the operation. Use a scoped Adobe fallback after known non-dispatch. "
+            "Reconcile an unknown mutation before selecting another engine.")
 
 
 def verified_media_path(media_tools: dict, name: str) -> str | None:
@@ -392,8 +393,11 @@ def main():
         if ns.editor_priority == "adobe-only":
             crafting[app] = {"available": False, "path": None, "skipped": "adobe-only policy"}
         else:
-            path = discover_crafting_app(app, global_dir)
-            crafting[app] = probe_crafting_app(app, path)
+            installed_probe = crafting_install["apps"].get(app, {}).get("probe")
+            crafting[app] = installed_probe or discover_crafting_app(app, global_dir)
+    # The live catalog belongs to the app capability, not the install log.
+    for install_result in crafting_install["apps"].values():
+        install_result.pop("probe", None)
     crafting_ready = all(crafting[app].get("available") for app in CRAFTING_APPS)
     crafting_any = any(crafting[app].get("available") for app in CRAFTING_APPS)
     # Crafting-first initialization records missing roles but does not start an

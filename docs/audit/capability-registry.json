@@ -13,6 +13,7 @@
   },
   "scope": "Tracked native declarations and known gap groups; user feature universe is still unbounded by host evidence",
   "advertised_external_catalog": "docs/audit/crafting-advertised-capabilities.json",
+  "current_crafting_catalog": "Per-job plans/capability_matrix.json from the trusted installed binaries",
   "capabilities": [
     {
       "id": "premiere.uxp.addEffect",
@@ -9318,6 +9319,281 @@
       ],
       "remaining_limitations": [
         "Scenario-scoped evidence. Existing-session command dispatch, arbitrary source-range fidelity, persisted queues and macOS are pending"
+      ]
+    },
+    {
+      "id": "filmcraft.managed",
+      "version": 1,
+      "application": "FilmCraft",
+      "category": "workflow",
+      "name": "Typed CLI checkpoint and independent project reopen",
+      "supported_application_versions": {
+        "tested": [
+          "0.21.1"
+        ]
+      },
+      "operating_systems": [
+        "Windows"
+      ],
+      "permissions": [
+        "Authorized local project and media"
+      ],
+      "implementation_references": [
+        "runtime/crafting_apps.py"
+      ],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_HOST_SCOPED",
+      "verification_strategy": "Typed CLI checkpoint and independent project reopen",
+      "evidence": [
+        "docs/testing/multi-engine-production.md"
+      ],
+      "remaining_limitations": [
+        "Each managed command has a reviewed file and side-effect contract. Other native IDs remain discoverable."
+      ],
+      "managed_command_ids": [
+        "clip.rename",
+        "clip.setTimeInterpolation",
+        "file.import",
+        "file.newBin",
+        "file.newProject",
+        "file.newSequence",
+        "project.inspect",
+        "sequence.inspect"
+      ],
+      "read_only_command_ids": [
+        "project.inspect",
+        "sequence.inspect"
+      ]
+    },
+    {
+      "id": "effectcraft.managed",
+      "version": 1,
+      "application": "EffectCraft",
+      "category": "workflow",
+      "name": "Typed CLI checkpoint and independent composition reopen",
+      "supported_application_versions": {
+        "tested": [
+          "0.27.0"
+        ]
+      },
+      "operating_systems": [
+        "Windows"
+      ],
+      "permissions": [
+        "Authorized local project and media"
+      ],
+      "implementation_references": [
+        "runtime/crafting_apps.py"
+      ],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_HOST_SCOPED",
+      "verification_strategy": "Typed CLI checkpoint and independent composition reopen",
+      "evidence": [
+        "docs/testing/multi-engine-production.md"
+      ],
+      "remaining_limitations": [
+        "Vendor schema descriptions require local type constraints before dispatch."
+      ],
+      "managed_command_ids": [
+        "comp.info",
+        "comp.new",
+        "effect.apply",
+        "effect.list",
+        "file.newProject",
+        "layer.addItem",
+        "layer.addMask",
+        "layer.newSolid",
+        "project.summary",
+        "prop.get",
+        "prop.set",
+        "roto.models"
+      ],
+      "read_only_command_ids": [
+        "comp.info",
+        "effect.list",
+        "project.summary",
+        "prop.get",
+        "roto.models"
+      ]
+    },
+    {
+      "id": "crafting.native-mcp-inspect",
+      "version": 1,
+      "application": "Crafting Apps",
+      "category": "workflow",
+      "name": "Native stdio tool discovery and project inspection",
+      "supported_application_versions": {
+        "tested": [
+          "FilmCraft 0.21.1, EffectCraft 0.27.0"
+        ]
+      },
+      "operating_systems": [
+        "Windows"
+      ],
+      "permissions": [
+        "Authorized local project and media"
+      ],
+      "implementation_references": [
+        "runtime/crafting_apps.py#native_mcp_inspection"
+      ],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_HOST_SCOPED",
+      "verification_strategy": "Native stdio tool discovery and project inspection",
+      "evidence": [
+        "docs/testing/multi-engine-production.md"
+      ],
+      "remaining_limitations": [
+        "MCP integration exposes read-only discovery and inspections. Managed mutations use the executor."
+      ]
+    },
+    {
+      "id": "effectcraft.green-screen",
+      "version": 1,
+      "application": "EffectCraft",
+      "category": "workflow",
+      "name": "Editable Screen Color Key, alpha render, complete frame grid and measured foreground audio",
+      "supported_application_versions": {
+        "tested": [
+          "0.27.0"
+        ]
+      },
+      "operating_systems": [
+        "Windows"
+      ],
+      "permissions": [
+        "Authorized local project and media"
+      ],
+      "implementation_references": [
+        "runtime/composite_green_screen.py"
+      ],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_HOST_SCOPED",
+      "verification_strategy": "Editable Screen Color Key, alpha render, complete frame grid and measured foreground audio",
+      "evidence": [
+        "docs/testing/multi-engine-production.md"
+      ],
+      "remaining_limitations": [
+        "Fixture covers tagged SDR and matched plates. Dedicated planar, roto and general relighting fixtures remain open."
+      ]
+    },
+    {
+      "id": "effectcraft.similarity-tracking",
+      "version": 1,
+      "application": "EffectCraft",
+      "category": "workflow",
+      "name": "Editable native transform keys with unresolved occlusion spans",
+      "supported_application_versions": {
+        "tested": [
+          "0.27.0"
+        ]
+      },
+      "operating_systems": [
+        "Windows"
+      ],
+      "permissions": [
+        "Authorized local project and media"
+      ],
+      "implementation_references": [
+        "runtime/track_motion.py"
+      ],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_HOST_SCOPED",
+      "verification_strategy": "Editable native transform keys with unresolved occlusion spans",
+      "evidence": [
+        "docs/testing/multi-engine-production.md"
+      ],
+      "remaining_limitations": [
+        "Fixture covers 2D similarity tracking. Native planar and camera solves require separate verification."
+      ]
+    },
+    {
+      "id": "filmcraft.reference-cuts",
+      "version": 1,
+      "application": "FilmCraft",
+      "category": "workflow",
+      "name": "Reference-guided straight cuts, reopened source ranges and decoded A/V comparison",
+      "supported_application_versions": {
+        "tested": [
+          "0.21.1"
+        ]
+      },
+      "operating_systems": [
+        "Windows"
+      ],
+      "permissions": [
+        "Authorized local project and media"
+      ],
+      "implementation_references": [
+        "runtime/reconstruct_reference.py"
+      ],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_HOST_SCOPED",
+      "verification_strategy": "Reference-guided straight cuts, reopened source ranges and decoded A/V comparison",
+      "evidence": [
+        "docs/testing/multi-engine-production.md"
+      ],
+      "remaining_limitations": [
+        "Requires constant-rate matched SDR sources. Creative substitutions and advanced edits need separate review."
+      ]
+    },
+    {
+      "id": "interop.mov-handoff",
+      "version": 1,
+      "application": "Production orchestration",
+      "category": "workflow",
+      "name": "Lossless MOV stream copy and same-job FilmCraft source range handoff",
+      "supported_application_versions": {
+        "tested": [
+          "FilmCraft 0.21.1, EffectCraft 0.27.0"
+        ]
+      },
+      "operating_systems": [
+        "Windows"
+      ],
+      "permissions": [
+        "Authorized local project and media"
+      ],
+      "implementation_references": [
+        "runtime/prepare_intermediate.py"
+      ],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_HOST_SCOPED",
+      "verification_strategy": "Lossless MOV stream copy and same-job FilmCraft source range handoff",
+      "evidence": [
+        "docs/testing/multi-engine-production.md"
+      ],
+      "remaining_limitations": [
+        "Native timeline interchange and receiving-host alpha interpretation remain unverified."
+      ]
+    },
+    {
+      "id": "delivery.decoded-grid",
+      "version": 1,
+      "application": "Delivery",
+      "category": "workflow",
+      "name": "Native reopen and decoded frame, depth, color and audio-sample checks",
+      "supported_application_versions": {
+        "tested": [
+          "EffectCraft 0.27.0"
+        ]
+      },
+      "operating_systems": [
+        "Windows"
+      ],
+      "permissions": [
+        "Authorized local project and media"
+      ],
+      "implementation_references": [
+        "runtime/verify_delivery.py"
+      ],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_HOST_SCOPED",
+      "verification_strategy": "Native reopen and decoded frame, depth, color and audio-sample checks",
+      "evidence": [
+        "docs/testing/multi-engine-production.md"
+      ],
+      "remaining_limitations": [
+        "Adobe project assertions require an existing managed close/reopen receipt."
       ]
     },
     {

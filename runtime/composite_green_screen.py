@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and verify an editable Keylight or clean-plate roto composite in After Effects."""
+"""Build and verify an editable green-screen, semantic, or clean-plate composite."""
 from __future__ import annotations
 
 import argparse
@@ -14,13 +14,14 @@ import tempfile
 
 from ae_rpc import compile_jsx, dispatch
 from clean_plate_roto import MAX_ROTO_FRAMES, derive_masks
-from managed_release import sha256_file
+from crafting_apps import discover, probe, run_cli
+from managed_release import fallback_state_directory, sha256_file
 from media_evidence import first_stream, write_json
 from native_light_wrap import WRAPPED, measure_wrap, plan_wrap, verify_wrap_readback, wrap_passes
 from platform_support import find_adobe_tool
 from produce_single_camera import checked_directory
 from reconstruct_reference import decode, decoded_frame_count, local_media
-from semantic_matte import infer_matte
+from semantic_matte import infer_matte, require_constant_grid
 from toolchain import restore_job_media_path
 
 
@@ -168,13 +169,203 @@ def readback_actions(controls):
             *[{"op": "inspectProperty", "comp": MATTE, "name": FOREGROUND, "path": path} for path in controls]]
 
 
+def effectcraft_keyer(state):
+    state_dir = Path(state["machine_state_dir"]) if state.get("machine_state_dir") else fallback_state_directory()
+    executable = discover("effectcraft", state_dir)
+    if not executable:
+        return None, "No trusted EffectCraft CLI was found"
+    capability = probe("effectcraft", executable)
+    required = {"engine.batch", "effect.list", "file.import", "comp.new", "comp.open", "layer.addItem",
+                "layer.setSwitch", "effect.apply", "effect.pickColor", "prop.set", "comp.info", "footage.check"}
+    if not required.issubset(capability.get("catalog_probe", {}).get("command_names", [])):
+        return None, "The installed EffectCraft command catalog lacks the native keying workflow"
+    request = ["exec", "effect.list", "--params", '{"filter":"keylight"}', "--empty", "--json"]
+    response = run_cli(executable, request, timeout=30)
+    effects = response.get("json")
+    if not response["ok"] or not isinstance(effects, list):
+        return None, "The installed EffectCraft effect catalog could not be inspected"
+    for effect in effects:
+        controls = {row["id"]: row for row in effect["params"]}
+        if (effect["id"] == "ec.keying.keylight"
+                and controls.get("screenColour", {}).get("type") == "color"
+                and controls.get("screenMatte/clipBlack", {}).get("type") == "scalar"):
+            return (executable, capability["version"], effect), None
+    return None, "The installed EffectCraft version lacks the required editable screen-key controls"
+
+
+def run_effectcraft_key(args, job, ffmpeg, ffprobe, native, fg, bg, fg_hash, bg_hash, fg_info,
+                        shape, inference, regions, background_frames, stride, raster):
+    executable, version, effect = native
+    width, height, rate, count = shape
+    work = Path(tempfile.mkdtemp(prefix="green-screen-ec-", dir=checked_directory(job / "projects", create=True)))
+    receipt = work / "composite-evidence.json"
+    project, output = work / "composite.ecproj", work / "composite.mov"
+    report = {"ok": False, "status": "EXECUTING", "engine": "effectcraft", "version": version,
+              "editorPolicy": "crafting-first", "creativeReview": "NOT_RUN", "workspace": str(work),
+              "audioPolicy": "foreground only", "attempts": [], "inference": {**inference, "method": effect["id"]}}
+    write_json(receipt, report)
+
+    def invoke(stage, argv):
+        report["lastStage"] = stage
+        write_json(receipt, report)
+        write_json(work / f"{stage}.request.json", argv)
+        response = run_cli(executable, [*argv, "--json"], timeout=args.timeout, cwd=str(work))
+        write_json(work / f"{stage}.receipt.json", response)
+        if response.get("ok") is not True:
+            report["status"] = response.get("outcome", "UNKNOWN_OUTCOME")
+            raise RuntimeError(f"{stage}: {response.get('error')}")
+        return response["json"]
+
+    def command(stage, name, params, *cli_args):
+        payload = invoke(stage, ["exec", name, "--params", json.dumps(params, ensure_ascii=True), *cli_args])
+        return payload.get("result", payload)
+
+    def step(command_id, **params):
+        return {"command": command_id, "params": params}
+
+    def render(stage, comp, path, channels, audio, from_project=project):
+        invoke(stage, ["render", "--project", str(from_project), "--comp", comp, "--out", str(path),
+                       "--format", "prores", "--prores", "4444", "--channels", channels, "--audio", audio])
+        _, data = local_media(ffprobe, path)
+        stream = first_stream(data, "video")
+        if (not stream or stream.get("codec_name") != "prores" or stream.get("profile") != "4444"
+                or video_shape(stream) != (width, height, rate)
+                or decoded_frame_count(ffprobe, path, stream) != count):
+            raise ValueError(f"{stage}: decoded ProRes profile, timing or size differs from the contract")
+        require_constant_grid(ffprobe, path, stream, rate, count)
+        return proxy_frames(ffmpeg, path, stream, count, stride, raster), data
+
+    try:
+        media = []
+        for role, source, digest in ((FOREGROUND, fg, fg_hash), (BACKGROUND, bg, bg_hash)):
+            dest = work / (role + source.suffix.lower())
+            shutil.copyfile(source, dest)
+            if sha256_file(dest) != digest:
+                raise ValueError(f"{role} changed during packaging")
+            media.append(dest)
+        duration = float(count / rate)
+        dimensions = dict(width=width, height=height, duration=duration, frameRate=float(rate))
+        color = "effects/#1/screenColour"
+        clip = "effects/#1/screenMatte/clipBlack"
+        # The independent proxy locates the screen. Sample its color in the
+        # native layer pipeline so decoder/range conversions cannot shift the key.
+        sample_width, sample_height = raster
+        screen = set(regions[0][0])
+        sample = next((index for index in regions[0][0]
+                       if 2 <= index % sample_width < sample_width - 2
+                       and 2 <= index // sample_width < sample_height - 2
+                       and all(index + dy * sample_width + dx in screen
+                               for dy in range(-2, 3) for dx in range(-2, 3))), None)
+        if sample is None:
+            raise ValueError("No stable native screen-color sample region was found")
+        x = (sample % sample_width + 0.5) * width / sample_width
+        y = (sample // sample_width + 0.5) * height / sample_height
+        build = command("build", "engine.batch", {"atomic": True, "steps": [
+            step("file.import", paths=[p.name for p in media]),
+            step("comp.new", name=MATTE, **dimensions),
+            step("layer.addItem", item="$1.items.0", index=1, out=duration),
+            step("effect.apply", layers=["$3.layer"], effect=effect["id"]),
+            step("effect.pickColor", layer="$3.layer", effect=1, param="screenColour", x=x, y=y, average=True),
+            step("comp.info", comp=MATTE),
+            step("comp.new", name=COMPOSITE, **dimensions),
+            step("layer.addItem", item="$1.items.1", index=1, out=duration),
+            step("layer.setSwitch", layers=["$8.layer"], switch="audio", value=False),
+            step("layer.addItem", item="$2.comp", index=1, out=duration),
+            step("comp.info", comp=COMPOSITE),
+        ]}, "--empty", "--save-as", str(project))["results"]
+        if build[0]["errors"] or len(build[0]["items"]) != len(media) or build[3]["effect"] != effect["id"]:
+            raise ValueError("EffectCraft did not import both plates or apply the discovered keyer")
+        controls = {color: build[4]["color"]}
+        if not green([round(value * 255) for value in controls[color]]):
+            raise ValueError("The native picker did not sample a green screen color")
+        report["inference"]["nativeScreenSample"] = {"x": x, "y": y, "color": controls[color]}
+
+        matte = work / "matte.mov"
+        keyed, _ = render("matte", MATTE, matte, "rgba", "off")
+        errors = matte_error(keyed, regions)
+        report["attempts"].append({"render": str(matte), "sha256": sha256_file(matte), "alphaMetrics": errors})
+        if not matte_passes(errors) and all(row["foregroundHoleFraction"] <= 0.02 for row in errors):
+            spec = next(row for row in effect["params"] if row["id"] == "screenMatte/clipBlack")
+            if spec["min"] <= 8 <= spec["max"]:
+                candidate = work / "refined.ecproj"
+                command("refine", "engine.batch", {"atomic": True, "steps": [
+                    step("comp.open", comp=MATTE),
+                    step("prop.set", layer=media[0].name, path=clip, value=8),
+                ]}, "--project", str(project), "--save-as", str(candidate))
+                corrected = work / "refined-matte.mov"
+                keyed, _ = render("refined-matte", MATTE, corrected, "rgba", "off", candidate)
+                repaired = matte_error(keyed, regions)
+                report["attempts"].append({"render": str(corrected), "sha256": sha256_file(corrected),
+                                           "alphaMetrics": repaired})
+                if any(a["foregroundHoleFraction"] > b["foregroundHoleFraction"]
+                       for a, b in zip(repaired, errors, strict=True)):
+                    raise ValueError("Clip Black repair regressed protected foreground")
+                errors, project = repaired, candidate
+                controls[clip] = 8
+        if not matte_passes(errors):
+            raise ValueError("EffectCraft matte failed foreground and background alpha checks")
+
+        # Reopen through one-shot commands and check the serialized source identities.
+        check = command("footage", "footage.check", {"wait": True}, "--project", str(project))
+        if check["missing"] or check.get("errors") or check.get("unverified"):
+            raise ValueError("Reopened EffectCraft project contains unavailable footage")
+        document = json.loads(project.read_text(encoding="utf-8"))["items"]
+        fg_id, bg_id = build[0]["items"]
+        matte_id, comp_id = build[1]["comp"], build[6]["comp"]
+        for item, path, digest in zip((fg_id, bg_id), media, (fg_hash, bg_hash), strict=True):
+            stored = Path(document[str(item)]["kind"]["path"])
+            if ((work / stored).resolve() != path or sha256_file(path) != digest):
+                raise ValueError("Reopened EffectCraft source identity changed")
+        matte_layers = document[str(matte_id)]["kind"]["layers"]
+        comp_layers = document[str(comp_id)]["kind"]["layers"]
+        if ([layer["source"]["item"] for layer in matte_layers] != [fg_id]
+                or [layer["source"]["item"] for layer in comp_layers] != [matte_id, bg_id]):
+            raise ValueError("Reopened EffectCraft layer stack changed")
+        for name, expected in ((MATTE, build[5]), (COMPOSITE, build[10])):
+            observed = command("reopen-" + str(expected["id"]), "comp.info", {"comp": name},
+                               "--project", str(project))
+            if observed != expected or any(abs(row["out"] - duration) > 1e-5 for row in observed["layers"]):
+                raise ValueError("Reopened EffectCraft composition or layer timing changed")
+        for i, (path, expected) in enumerate(controls.items()):
+            observed = invoke(f"reopen-control-{i}", ["get", MATTE, "#1", path, "--project", str(project)])
+            value = observed["value"]
+            if isinstance(expected, list):
+                matches = len(value) == len(expected) and all(abs(a - b) <= 1e-6 for a, b in zip(value, expected))
+            else:
+                matches = value == expected
+            if not matches or observed["animated"]:
+                raise ValueError(f"Reopened EffectCraft key control changed: {path}")
+
+        composed, output_info = render("composite", COMPOSITE, output, "rgb", "auto")
+        source_audio, audio = first_stream(fg_info, "audio"), first_stream(output_info, "audio")
+        if bool(source_audio) != bool(audio):
+            raise ValueError("Composite audio streams differ from the foreground audio policy")
+        if audio and not decode(ffmpeg, output, audio, ["-vn", "-t", "1", "-ac", "2", "-ar", "8000", "-f", "s16le"]):
+            raise ValueError("EffectCraft composite audio could not be decoded")
+        errors = composite_error(composed, background_frames, keyed, regions)
+        report["compositeMismatchFraction"] = errors
+        if (any(alpha != 255 for frame in composed for alpha in frame[3::4])
+                or any(max(row.values()) > 0.02 for row in errors)):
+            raise ValueError("EffectCraft composite did not preserve protected plate regions")
+        report.update(ok=True, status="MATTE_AND_COMPOSITE_VERIFIED", project=str(project), render=str(output),
+                      projectSha256=sha256_file(project), renderSha256=sha256_file(output), frames=count,
+                      sourceSha256={FOREGROUND: fg_hash, BACKGROUND: bg_hash})
+    except (KeyError, TypeError, ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        if report["status"] == "EXECUTING":
+            report["status"] = "REJECTED"
+        report["error"] = str(exc)
+    write_json(receipt, report)
+    return {**report, "receipt": str(receipt)}
+
+
 def run(args, job, ffmpeg, ffprobe, executable):
     state_path = checked_directory(job / "plans") / "init_state.json"
     if state_path.is_symlink() or not state_path.is_file():
         raise ValueError("An initialized local job is required")
-    policy = json.loads(state_path.read_text(encoding="utf-8")).get("editor_priority")
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    policy = state.get("editor_priority")
     if policy not in {"adobe-only", "crafting-first"}:
-        raise ValueError("The job must declare a supported Adobe editor policy")
+        raise ValueError("The job must declare a supported editor policy")
     wrap_opacity = getattr(args, "light_wrap", None)
     if wrap_opacity is not None and (not math.isfinite(wrap_opacity) or not 5 <= wrap_opacity <= 35):
         raise ValueError("Light wrap opacity must be between 5 and 35 percent")
@@ -189,7 +380,8 @@ def run(args, job, ffmpeg, ffprobe, executable):
     if video_shape(bg_video) != (width, height, rate):
         raise ValueError("Background raster and frame rate must match the foreground")
     count = decoded_frame_count(ffprobe, fg, fg_video)
-    if decoded_frame_count(ffprobe, bg, bg_video) < count:
+    bg_count = decoded_frame_count(ffprobe, bg, bg_video)
+    if bg_count < count:
         raise ValueError("Background does not cover the whole foreground")
 
     semantic_model = getattr(args, "semantic_model", None)
@@ -223,6 +415,25 @@ def run(args, job, ffmpeg, ffprobe, executable):
     background_frames = proxy_frames(ffmpeg, bg, bg_video, count, stride, raster)
     if any(alpha != 255 for frame in background_frames for alpha in frame[3::4]):
         raise ValueError("Background must be opaque")
+
+    # Adobe templates specify a separate delivery contract. The native route
+    # selects a ProRes 4444 checkpoint and composite when no template was requested.
+    native_reason = "EffectCraft applies to standard SDR chroma-key MOV jobs"
+    if (policy == "crafting-first" and not (semantic or roto or wrap_opacity is not None)
+            and args.extension == ".mov" and not args.output_template and not args.matte_output_template
+            and all(stream.get("color_transfer") in (None, "bt709", "iec61966-2-1", "unknown")
+                    and stream.get("color_primaries") in (None, "bt709", "unknown")
+                    for stream in (fg_video, bg_video))):
+        native, native_reason = effectcraft_keyer(state)
+        if native:
+            for plate, stream, total in ((fg, fg_video, count), (bg, bg_video, bg_count)):
+                require_constant_grid(ffprobe, plate, stream, rate, total)
+            return run_effectcraft_key(
+                args, job, ffmpeg, ffprobe, native, fg, bg, fg_hash, bg_hash, fg_info,
+                (width, height, rate, count), inference, regions, background_frames, stride, raster,
+            )
+    if not executable or not args.output_template:
+        raise ValueError(f"{native_reason}. Adobe fallback requires an installed host and --output-template")
 
     work = Path(tempfile.mkdtemp(prefix="green-screen-", dir=checked_directory(job / "projects", create=True)))
     project, receipt_path = work / "composite.aep", work / "composite-evidence.json"
@@ -473,7 +684,7 @@ def main():
                         help="Render an editable inner-edge light wrap at 5–35 percent opacity")
     parser.add_argument("--job-root", type=Path, required=True)
     parser.add_argument("--matte-output-template", help="Native AE single-file RGB-plus-alpha template. Defaults to the output template.")
-    parser.add_argument("--output-template", required=True, help="Native AE single-file composite template")
+    parser.add_argument("--output-template", help="Native AE single-file composite template")
     parser.add_argument("--extension", choices=(".mov", ".avi"), required=True)
     parser.add_argument("--serial-render", action="store_true",
                         help="Disable Multi-Frame Rendering for this job's render scripts")
@@ -482,12 +693,12 @@ def main():
     args.matte_output_template = args.matte_output_template or args.output_template
     try:
         if not math.isfinite(args.timeout) or not 0 < args.timeout <= 3600:
-            raise ValueError("After Effects timeout must be within (0,3600] seconds")
+            raise ValueError("Render timeout must be within (0,3600] seconds")
         job = args.job_root.resolve(strict=True)
         restore_job_media_path(job / "analysis/environment.json")
         ffmpeg, ffprobe, executable = shutil.which("ffmpeg"), shutil.which("ffprobe"), find_adobe_tool("afterfx")
-        if not ffmpeg or not ffprobe or not executable:
-            raise ValueError("FFmpeg, FFprobe and an installed After Effects host are required")
+        if not ffmpeg or not ffprobe:
+            raise ValueError("FFmpeg and FFprobe are required")
         report = run(args, job, ffmpeg, ffprobe, executable)
     except (KeyError, ValueError, OSError, subprocess.SubprocessError) as exc:
         report = {"ok": False, "status": "REJECTED", "error": str(exc)}
