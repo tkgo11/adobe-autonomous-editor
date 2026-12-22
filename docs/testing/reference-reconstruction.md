@@ -33,6 +33,14 @@ Add `--repair-framing` to detect horizontal mirroring when sampled frames throug
 
 The adapter converts the plan's left/right gain order to native AE audio-level order. Windows AE 27.0.1x10 verification measured the resulting decoded stereo signal as well as the native property values. Revalidate the channel convention when adding another output template or host version.
 
+For a complete native delivery run, add `--delivery-brief brief.json` to `reconstruct-ae`. A version 1 brief declares `qc` targets, `minimumFrameSsim`, and up to four ordered `encodePresets` with local EPR paths and output extensions. Set `maximumAudioRmse` for an encode that carries audio. An empty preset list delivers the qualified native master. PQ briefs default the project to 32-bpc Rec.2100 PQ when no explicit settings are given. The render must already meet the requested frame rate, raster and color encoding. Each candidate is decoded, timed and checked against the same brief. An uncertain encoder outcome stops the run. Use `resume-delivery` with the in-job `run.json` receipt and the delivery brief to retry without rebuilding the unchanged verified project and assets.
+
+Add `--infer-retime` to search for a supported forward frame mapping after a direct miss. The selected mapping remains a separate evidence file and becomes editable Time Remap keyframes. Use a separate audio plan when retimed source footage has audio. Add `--audio-separation-checkpoint` to reconstruct editable music stems with local HDemucs weights. The model writes and verifies aligned PCM assets and preserves measured residual audio on a separate layer.
+
+Use `--render-engine queue-serial` for a memory-constrained host. PQ briefs select it by default. The serial render route keeps the same artifact checks as the standard queue.
+
+Use `--render-engine ame-dynamic-link --dynamic-link-preset /path/to/master.epr` to render the editable AEP through a dedicated Media Encoder session. This path uses a local native preset in place of `--output-template`. Keep standalone Media Encoder closed before starting. Leave the delivery brief's `encodePresets` empty when the resulting native master is the requested deliverable.
+
 ```json
 {"version":1,"clips":[{"source":0,"sourceStartSeconds":0,"timelineStartSeconds":0,"durationSeconds":1,"gainDb":[-3,-6]}]}
 ```

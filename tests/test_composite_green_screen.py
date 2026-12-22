@@ -3,7 +3,8 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runtime"))
-from composite_green_screen import PROXY_HEIGHT, PROXY_WIDTH, composite_error, key_evidence, matte_error, matte_passes
+from composite_green_screen import (PROXY_HEIGHT, PROXY_WIDTH, alpha_transfer_error, composite_error,
+                                   key_evidence, matte_error, matte_passes, semantic_regions)
 from clean_plate_roto import derive_masks
 
 
@@ -34,6 +35,14 @@ class GreenScreenEvidenceTests(unittest.TestCase):
         red = bytes([200, 60, 50, 255]) * (PROXY_WIDTH * PROXY_HEIGHT)
         with self.assertRaisesRegex(ValueError, "border-connected"):
             key_evidence([red])
+
+    def test_semantic_edge_check_detects_a_binary_matte_even_with_small_global_error(self):
+        model = bytes((0, 0, 0, 0)) * 94 + bytes((0, 0, 0, 128)) + bytes((0, 0, 0, 255)) * 5
+        thresholded = bytes((0, 0, 0, 0)) * 95 + bytes((0, 0, 0, 255)) * 5
+        regions = semantic_regions([model])
+        self.assertTrue(matte_passes(matte_error([thresholded], regions)))
+        self.assertEqual(alpha_transfer_error([thresholded], [model]),
+                         [{"meanCodeError": 1.28, "softAlphaMeanCodeError": 128}])
 
     def test_clean_plate_roto_tracks_native_polygon_and_rejects_subject_loss(self):
         width, height = 44, 28

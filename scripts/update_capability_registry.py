@@ -218,6 +218,9 @@ def runtime_entries():
         "remaining_limitations": ["At most one retry each for corroborated horizontal mirroring, supported SDR grading, and corroborated audio timing. Creative review is separate."],
     })
     cinematic = [
+        ("desktop-dispatch", "After Effects", "host", "Recovered desktop ExtendScript execution",
+         "runtime/ae_rpc.py", "PASS_HOST_SCOPED", "Launch desktop, verify native JSX receipt, save and reopen a project",
+         "Windows AE 27.0.1x10. Startup may still require a fresh session or the isolated Windows console route."),
         ("headless-dispatch", "After Effects", "host", "Isolated Windows console JSX dispatch",
          "runtime/ae_rpc.py", "PASS_HOST_SCOPED", "Create, render, save and reopen through AfterFX.com 27.0.1x10",
          "Windows console launcher only. Some menu and plugin functions require the desktop host."),
@@ -245,12 +248,36 @@ def runtime_entries():
         ("shot-grade", "After Effects", "effects", "Aligned SDR shot matching with editable Levels",
          "runtime/reference_grade.py", "PASS_HOST_SCOPED", "Fit a held-out sample and require a decoded, non-regressing native retry",
          "Supported SDR color tags and bounded per-channel tone correction. No creative or HDR mastering."),
+        ("semantic-human-matte", "After Effects", "effects", "Temporal human matte with native alpha routing",
+         "runtime/semantic_matte.py", "PASS_HOST_SCOPED", "Run local recurrent RVM, reopen the matte layer and compare decoded soft edges",
+         "Conformed single-shot SDR human footage. General object mattes, hair-specific ground truth and relighting remain open."),
+        ("inner-edge-light-wrap", "After Effects", "effects", "Editable inner-edge background light wrap",
+         "runtime/native_light_wrap.py", "PASS_HOST_SCOPED", "Reopen the choker, blur and track mattes and check rendered edge and protected pixels",
+         "Wrap strength is supplied explicitly. Geometry-aware illumination remains open."),
+        ("camera-self-calibration", "After Effects", "tracking", "Multi-view focal inference and editable camera solve",
+         "runtime/infer_camera_intrinsics.py", "PASS_HOST_SCOPED", "Check held-out epipolar error and reopen camera keys and anchors",
+         "Assumes centered, fixed-focal, square-pixel geometry and sufficient parallax. Lens distortion and moving focal length remain open."),
+        ("mocha-track-qualification", "After Effects", "tracking", "Independently qualify reopened Mocha AE corner keys",
+         "runtime/qualify_mocha_track.py", "PASS_HOST_SCOPED", "Cross-check native Mocha frames against independent planar geometry and reject gaps and drift",
+         "Requires native Mocha output and independent geometry. Plugin seeding and export were driven through the UI."),
+        ("separated-audio", "After Effects", "audio", "Local model stem separation and editable native stem layers",
+         "runtime/separate_audio.py", "PASS_HOST_SCOPED", "Validate isolated-stem fixture, exact PCM asset clock and decoded native remix",
+         "Fixed HDemucs music model. Dialogue reconstruction, dynamic faders and beat edits remain open."),
+        ("source-time-remapping", "After Effects", "workflow", "Reference-guided forward retiming in editable Time Remap",
+         "runtime/reference_retime.py", "PASS_HOST_SCOPED", "Recover an unambiguous frame map, reopen native keys and compare decoded frames",
+         "Whole-frame forward sampling with repeats and up to three input frames per output step. No optical-flow synthesis or audio retiming."),
+        ("reference-delivery", "After Effects", "delivery", "Checkpointed reference delivery with decoded timing and fidelity checks",
+         "runtime/reference_delivery.py", "PASS_HOST_SCOPED", "Bind native project and assets to the render and check the complete decoded time grids",
+         "Same-rate, same-raster, same-color encodes from a qualified master. Technical gates do not establish creative quality."),
+        ("reference-pq-dynamic-link", "After Effects", "delivery", "Editable reference reconstruction with native 4K60 PQ output",
+         "runtime/reconstruct_reference.py#render_linked_project", "PASS_HOST_SCOPED", "Render through AME Dynamic Link and independently verify frame grid, bit depth and PQ tags",
+         "Verified using preconformed PQ footage and a local 12-bit ProRes preset. HDR color grading remains open."),
     ]
     for slug, app, group, name, implementation, result, verification, limitation in cinematic:
         entries.append({
             "id": "cinematic." + slug, "version": 1, "application": app, "category": group, "name": name,
             "supported_application_versions": {"tested": ["Windows AE 27.0.1x10"]} if "HOST" in result or "NATIVE" in result else {},
-            "operating_systems": ["Windows"] if slug == "headless-dispatch" else ["Linux", "Windows", "macOS"]
+            "operating_systems": ["Windows"] if slug in {"headless-dispatch", "desktop-dispatch"} else ["Linux", "Windows", "macOS"]
             if app != "After Effects" else ["Windows", "macOS"],
             "dependencies": ["Local media and scenario-specific native host or analysis engine"],
             "permissions": ["Authorized local inputs and output paths"],

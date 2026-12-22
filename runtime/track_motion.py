@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Recover measured image tracks and calibrated camera poses from a local shot."""
+"""Recover measured image tracks and camera poses from a local shot."""
 from __future__ import annotations
 
 import argparse
@@ -14,6 +14,7 @@ import sys
 import tempfile
 
 from managed_release import sha256_file
+from infer_camera_intrinsics import infer_intrinsics
 from media_evidence import LOCAL_INPUT, ensure_distinct_output, first_stream, probe_media, stream_map, write_json
 from platform_support import find_adobe_tool
 
@@ -198,12 +199,13 @@ def camera_pose(cv, np, points, targets, calibration, raster_area):
     p90 = float(np.percentile(np.linalg.norm(predicted.reshape(-1, 2) - targets[keep], axis=1), 90))
     if not math.isfinite(p90) or p90 > REPROJECTION_LIMIT:
         return None
-    return {"rotationWorldToCamera": rotation.tolist(), "centerWorld": (-rotation.T @ translation).ravel().tolist(),
+    return {"state": "MEASURED", "rotationWorldToCamera": rotation.tolist(),
+            "centerWorld": (-rotation.T @ translation).ravel().tolist(),
             "translationWorldToCamera": translation.ravel().tolist(),
             "matches": len(points), "inliers": len(keep), "p90AnalysisReprojectionPx": p90}
 
 
-def track(cv, np, frames, width, height, mode, roi=None, intrinsics=None):
+def track(cv, np, frames, width, height, mode, roi=None, intrinsics=None, *, inference=None):
     _, dh, dw = frames.shape
     fx, fy = dw / width, dh / height
     pixel_scale = np.array([fx, fy])
@@ -224,14 +226,21 @@ def track(cv, np, frames, width, height, mode, roi=None, intrinsics=None):
     result = []
     bootstrap_frame = None
     if mode == "camera":
+        if (intrinsics is None) == (inference is None):
+            raise ValueError("Camera tracking requires exactly one intrinsics source")
+        passes = [None] + [anchor_matches(cv, np, reference, detector.detectAndCompute(frame, None))
+                           for frame in frames[1:]]
+        if inference is not None:
+            intrinsics, evidence = infer_intrinsics(cv, np, passes, width, height, dw, dh)
+            inference.update(evidence, intrinsics=intrinsics)
+            if intrinsics is None:
+                return [None] * len(frames), None
         focal_x, focal_y, center_x, center_y = intrinsics
         if not all(map(math.isfinite, intrinsics)) or not (focal_x > 0 and focal_y > 0
                 and 0 <= center_x <= width and 0 <= center_y <= height):
             raise ValueError("Camera calibration must give positive focal lengths and an in-frame principal point")
         calibration = np.array([[fx*focal_x, 0, fx*center_x], [0, fy*focal_y, fy*center_y], [0, 0, 1]])
         landmarks = None
-        passes = [None] + [anchor_matches(cv, np, reference, detector.detectAndCompute(frame, None))
-                           for frame in frames[1:]]
         for i, pair in enumerate(passes[1:], start=1):
             landmarks = camera_bootstrap(cv, np, calibration, *pair)
             if landmarks:
@@ -404,7 +413,7 @@ def ae_plan(input_path, project, start, rate, width, height, mode, rows, overlay
             for frame, sample in segment:
                 angle = sample["rotationDegrees"]
                 rotation = angle if rotation is None else angle + 360 * round((rotation - angle) / 360)
-                for path, value in (("ADBE Rotate Z", rotation), ("ADBE Scale", sample["scalePercent"])):
+                for path, value in (("ADBE Rotate Z", rotation), ("ADBE Scale", [*sample["scalePercent"], 100])):
                     actions.append({"op": "addKeyframe", "comp": comp, "name": name,
                                     "path": ["ADBE Transform Group", path],
                                     "time": float(frame / rate), "value": value})
@@ -452,8 +461,11 @@ def main(argv=None):
     parser.add_argument("source", type=Path)
     parser.add_argument("--mode", required=True, choices=["similarity", "planar", "camera"])
     parser.add_argument("--roi", type=int, nargs=4, metavar=("X", "Y", "WIDTH", "HEIGHT"))
-    parser.add_argument("--intrinsics", type=float, nargs=4, metavar=("FX", "FY", "CX", "CY"),
-                        help="Calibrated pixel intrinsics for an already undistorted pinhole plate")
+    calibration = parser.add_mutually_exclusive_group()
+    calibration.add_argument("--intrinsics", type=float, nargs=4, metavar=("FX", "FY", "CX", "CY"),
+                             help="Calibrated pixel intrinsics for an already undistorted pinhole plate")
+    calibration.add_argument("--infer-intrinsics", action="store_true",
+                             help="Estimate a fixed centered focal length from observable camera motion")
     parser.add_argument("--start", type=int, default=0, help="Zero-based anchor frame in decoded source order")
     parser.add_argument("--count", type=int, required=True, help=f"Length of one shot segment (2–{MAX_FRAMES} frames)")
     parser.add_argument("--out", type=Path, required=True)
@@ -473,11 +485,11 @@ def main(argv=None):
         if not (0 <= args.start <= 108_000 and 2 <= args.count <= MAX_FRAMES):
             raise ValueError("Frame range is outside the supported tracking window")
         if args.mode == "camera":
-            if args.roi or not args.intrinsics:
-                raise ValueError("Camera mode requires calibrated intrinsics")
+            if args.roi or not (args.intrinsics or args.infer_intrinsics):
+                raise ValueError("Camera mode requires --intrinsics or --infer-intrinsics and uses no ROI")
             if not math.isfinite(args.camera_baseline_px) or not 0 < args.camera_baseline_px <= 100_000:
                 raise ValueError("Camera baseline scale must be positive and at most 100000")
-        elif not args.roi or args.intrinsics:
+        elif not args.roi or args.intrinsics or args.infer_intrinsics:
             raise ValueError("Image tracking requires a reference-frame ROI and uses no camera intrinsics")
         if bool(args.ae_plan) != bool(args.ae_project):
             raise ValueError("AE plan and project paths must be supplied together")
@@ -512,20 +524,23 @@ def main(argv=None):
         digest = sha256_file(source)
         overlay_digest = sha256_file(overlay) if overlay else None
         frames, width, height, rate = decode_window(args.ffmpeg, args.ffprobe, source, args.start, args.count, np)
+        inference = {} if args.infer_intrinsics else None
         try:
-            rows, bootstrap = track(cv, np, frames, width, height, args.mode, args.roi, args.intrinsics)
+            rows, bootstrap = track(cv, np, frames, width, height, args.mode, args.roi, args.intrinsics,
+                                    inference=inference)
         except (cv.error, np.linalg.LinAlgError) as exc:
             raise ValueError(f"Tracking geometry failed: {exc}") from exc
         if digest != sha256_file(source):
             raise ValueError("Source changed during tracking")
         segments = observed_segments(rows)
         accepted = sum(row is not None for row in rows)
+        intrinsics = inference["intrinsics"] if inference is not None else args.intrinsics
         report = {
             "mode": args.mode, "source": str(source), "sourceSha256": digest, "rate": str(rate),
             "frameSize": [width, height], "analysisSize": [frames.shape[2], frames.shape[1]],
             "startFrame": args.start, "frameCount": len(rows),
             "state": "COMPLETE" if accepted == len(rows) else "PARTIAL" if accepted >= 2 else "UNRESOLVED",
-            "roi": args.roi, "intrinsics": args.intrinsics,
+            "roi": args.roi, "intrinsics": intrinsics,
             "samples": [{"sourceFrame": args.start + i, **(row or {"state": "UNRESOLVED"})}
                         for i, row in enumerate(rows)],
             "observedSpans": [[args.start + part[0][0], args.start + part[-1][0] + 1] for part in segments],
@@ -533,9 +548,15 @@ def main(argv=None):
         }
         if args.mode == "camera":
             report["unitBaselineFrame"] = args.start + bootstrap if bootstrap is not None else None
+            if inference is not None:
+                report["intrinsicsInference"] = {**inference,
+                    "eligibleFrames": [args.start + i for i in inference["eligibleFrames"]],
+                    "trainingFrames": [args.start + i for i in inference.get("trainingFrames", [])],
+                    "heldOutFrames": [{**row, "frame": args.start + row["frame"]}
+                                      for row in inference.get("heldOutFrames", [])]}
         if args.ae_plan and accepted >= 2:
             plan = ae_plan(source, project, args.start, rate, width, height, args.mode, rows, overlay,
-                           args.intrinsics, args.camera_baseline_px)
+                           intrinsics, args.camera_baseline_px)
             from ae_rpc import compile_jsx
             compile_jsx(plan, args.ae_plan.resolve().with_suffix(".receipt.json"))
             write_json(args.ae_plan.resolve(), plan)

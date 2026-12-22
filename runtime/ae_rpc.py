@@ -385,6 +385,54 @@ JS_RUNTIME = r'''
     if(a.rotation!==undefined){var r=tr.property("ADBE Rotate Z")||tr.property("ADBE Rotation");if(!r)throw new Error("Rotation property not found");r.setValue(a.rotation);}
     if(a.opacity!==undefined)tr.property("ADBE Opacity").setValue(a.opacity);
   }
+  function setTimeRemapFrames(c,l,a){
+    var frames=a.sourceFrames,inPoint=a.inPoint,outPoint=a.outPoint;
+    if(!(frames instanceof Array)||frames.length<2||frames.length>600)
+      throw new Error("Time Remap requires between 2 and 600 source frames");
+    if(!l.canSetTimeRemapEnabled||l.timeRemapEnabled||!l.source||!l.hasVideo||
+       l.startTime!==0||l.stretch!==100)
+      throw new Error("Time Remap requires a new unstretched video layer with startTime zero");
+    if(typeof inPoint!=="number"||typeof outPoint!=="number"||!isFinite(inPoint)||!isFinite(outPoint)||
+       inPoint<0||outPoint<=inPoint)
+      throw new Error("Time Remap requires explicit increasing target inPoint and outPoint");
+    var step=c.frameDuration, sourceStep=l.source.frameDuration;
+    var tolerance=step/10000, first=Math.round(inPoint/step);
+    if(!isFinite(sourceStep)||Math.abs(sourceStep-step)>tolerance||
+       Math.abs(first*step-inPoint)>tolerance||Math.abs((first+frames.length)*step-outPoint)>tolerance||
+       outPoint>c.duration+tolerance)
+      throw new Error("Time Remap target must match the source cadence and layer frame range");
+    var times=[], values=[];
+    for(var i=0;i<frames.length;i++){
+      var value=frames[i], jump=i?value-frames[i-1]:0;
+      if(typeof value!=="number"||!isFinite(value)||value!==Math.floor(value)||value<0||
+         value*sourceStep>=l.source.duration-tolerance||jump<0||jump>3)
+        throw new Error("Time Remap source frame is outside the forward source range");
+      times.push((first+i)*step);
+      values.push(value*sourceStep);
+    }
+    l.timeRemapEnabled=true;
+    l.outPoint=outPoint;
+    l.inPoint=inPoint;
+    var property=l.property("ADBE Time Remapping");
+    if(!property||!l.timeRemapEnabled)throw new Error("Native Time Remap unavailable");
+    property.setValuesAtTimes(times,values);
+    for(var k=property.numKeys;k>0;k--){
+      var keyTime=property.keyTime(k), offset=Math.round(keyTime/step)-first;
+      if(offset<0||offset>=times.length||Math.abs(keyTime-times[offset])>tolerance)property.removeKey(k);
+    }
+    if(property.numKeys!==frames.length||Math.abs(l.inPoint-inPoint)>tolerance||
+       Math.abs(l.outPoint-outPoint)>tolerance)
+      throw new Error("Native Time Remap changed the layer span or key count");
+    var linear=KeyframeInterpolationType.LINEAR;
+    for(var n=1;n<=property.numKeys;n++){
+      property.setInterpolationTypeAtKey(n,linear,linear);
+      if(Math.abs(property.keyTime(n)-times[n-1])>tolerance||
+         Math.abs(property.keyValue(n)-values[n-1])>tolerance||
+         property.keyInInterpolationType(n)!==linear||property.keyOutInterpolationType(n)!==linear)
+        throw new Error("Native Time Remap key differs from the frame map");
+    }
+    return inspectProperty(property);
+  }
   function selectQueueItem(index){
     var queue=app.project.renderQueue, n=Number(index===undefined?1:index);
     if(!isFinite(n)||Math.floor(n)!==n||n<1||n>queue.numItems)throw new Error("Render queue index out of range");
@@ -610,6 +658,7 @@ JS_RUNTIME = r'''
       case "setMaskPath": c=comp(a.comp);l=layer(c,a);var mm=targetMask(l,a);p=mm.property("ADBE Mask Shape");if(a.time!==undefined)p.setValueAtTime(Number(a.time),shapeFrom(a.shape));else p.setValue(shapeFrom(a.shape));break;
       case "setMaskProperties": c=comp(a.comp);l=layer(c,a);var mp=targetMask(l,a);if(a.opacity!==undefined)mp.property("ADBE Mask Opacity").setValue(Number(a.opacity));if(a.feather!==undefined)mp.property("ADBE Mask Feather").setValue(a.feather);if(a.expansion!==undefined)mp.property("ADBE Mask Offset").setValue(Number(a.expansion));if(a.inverted!==undefined)mp.inverted=!!a.inverted;break;
       case "enableTimeRemap": c=comp(a.comp);l=layer(c,a);l.timeRemapEnabled=a.enabled!==false;break;
+      case "setTimeRemapFrames": c=comp(a.comp);l=layer(c,a);details.property=setTimeRemapFrames(c,l,a);break;
       case "setCompWorkArea": c=comp(a.comp);if(a.start!==undefined)c.workAreaStart=Number(a.start);if(a.duration!==undefined)c.workAreaDuration=Number(a.duration);break;
       case "setCompProperties":
         c=comp(a.comp);
@@ -674,7 +723,13 @@ JS_RUNTIME = r'''
         if(a.settings)om.setSettings(a.settings);
         if(a.path)ownedQueue[itemNumber].paths[moduleNumber]=setRenderOutput(rq,moduleNumber,a.path);
         break;
-      case "renderQueueRender": details.artifacts=renderOwnedQueue();break;
+      case "renderQueueRender":
+        if(a.serial===true){
+          if(typeof app.setMultiFrameRenderingConfig!=="function"||app.setMultiFrameRenderingConfig(false,100)===false)
+            throw new Error("Host did not accept single-frame render configuration");
+          details.multiFrameRendering="OFF";
+        }
+        details.artifacts=renderOwnedQueue();break;
       case "executeMenuCommand": details.state=executeVerifiedMenu(a);break;
       default: throw new Error("Unsupported AE action: "+a.op);
     }
@@ -737,6 +792,17 @@ def _prepare_plan(plan: dict, *, allow_menu_commands: bool = False) -> dict:
             raise ValueError(f"Unsupported AE action: {op}")
         if op == "projectInfo" and "includeColorProfiles" in action and type(action["includeColorProfiles"]) is not bool:
             raise ValueError("includeColorProfiles must be boolean")
+        if op == "renderQueueRender" and "serial" in action and type(action["serial"]) is not bool:
+            raise ValueError("serial must be boolean")
+        if op == "setTimeRemapFrames":
+            frames = action.get("sourceFrames")
+            if (not isinstance(frames, list) or not 2 <= len(frames) <= 600
+                    or any(type(frame) is not int or not 0 <= frame <= 108_000 for frame in frames)
+                    or any(not 0 <= end - start <= 3 for start, end in zip(frames, frames[1:]))):
+                raise ValueError("Time Remap requires a bounded forward source frame list")
+            start, end = action.get("inPoint"), action.get("outPoint")
+            if type(start) not in (int, float) or type(end) not in (int, float) or not 0 <= start < end <= 1e308:
+                raise ValueError("Time Remap requires explicit finite increasing layer times")
         if op == "addCamera" and "oneNode" in action and type(action["oneNode"]) is not bool:
             raise ValueError("oneNode must be boolean")
         if op == "addEffect" and "effectName" in action and (

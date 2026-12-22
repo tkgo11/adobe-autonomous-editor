@@ -11,6 +11,7 @@ from pathlib import Path
 # The supplied inputs are local paths. Prevent a demuxer from fetching a URL
 # embedded inside a local container or playlist.
 LOCAL_INPUT = ("-protocol_whitelist", "file")
+MAX_DECODED_FRAMES = 108_000
 
 
 def nonempty_file(path: Path) -> bool:
@@ -71,6 +72,17 @@ def stream_disposition(stream, name):
 
 def stream_map(stream):
     return ["-map", f"0:{stream['index']}"]
+
+
+def decoded_frame_count(ffprobe, path, stream):
+    result = subprocess.run([ffprobe, "-v", "error", *LOCAL_INPUT, "-select_streams", str(stream["index"]),
+                             "-count_frames", "-show_entries", "stream=nb_read_frames",
+                             "-of", "default=nw=1:nk=1", str(path)],
+                            check=True, capture_output=True, text=True, timeout=600)
+    count = result.stdout.strip()
+    if result.stderr.strip() or not count.isdecimal() or not 0 < int(count) <= MAX_DECODED_FRAMES:
+        raise ValueError(f"Cannot verify decoded video frame count in {path}: {result.stderr.strip()[-2000:]}")
+    return int(count)
 
 
 def ensure_distinct_output(media: Path, output: Path):

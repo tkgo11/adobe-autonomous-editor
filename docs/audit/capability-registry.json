@@ -5,7 +5,7 @@
     "baseline_premiere_handler_declarations": 52,
     "baseline_ae_case_declarations": 51,
     "premiere_handler_declarations": 64,
-    "ae_case_declarations": 61,
+    "ae_case_declarations": 62,
     "known_gap_groups": 15,
     "live_observed_native_declarations": 14,
     "live_observed_ame_contracts": 4,
@@ -7352,6 +7352,64 @@
       ]
     },
     {
+      "id": "after-effects.extendscript.setTimeRemapFrames",
+      "version": 1,
+      "application": "After Effects",
+      "category": "animation",
+      "name": "setTimeRemapFrames",
+      "introduced_since_baseline": true,
+      "supported_application_versions": {
+        "per_operation_certified": []
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "after-effects.extendscript"
+      ],
+      "permissions": [
+        "local_authorized_adobe_host",
+        "project_access"
+      ],
+      "native_api_references": [
+        "https://ae-scripting.docsforadobe.dev/"
+      ],
+      "alternative_execution_methods": [
+        "desktop_accessibility",
+        "adobe_scripting_where_available"
+      ],
+      "implementation_references": [
+        "runtime/ae_rpc.py#setTimeRemapFrames"
+      ],
+      "input_schema": {
+        "envelope_reference": "schemas/ae_action_plan.schema.json",
+        "known_required_fields": {}
+      },
+      "output_schema": {
+        "type": "object",
+        "operation_specific_schema_available": false
+      },
+      "preconditions": [
+        "compatible_host",
+        "authorized_target"
+      ],
+      "expected_state_changes": [
+        "Verify operation-specific effects of setTimeRemapFrames in native state"
+      ],
+      "verification_strategy": "Independent state readback or artifact assertions",
+      "recovery_strategy": "Reconcile native state before any retry",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_BUT_HOST_PENDING",
+      "verification_status": "NOT_RUN",
+      "evidence": [
+        "Source declaration in runtime/ae_rpc.py"
+      ],
+      "remaining_limitations": [
+        "Host scenario and full operation-specific input/output contracts are pending"
+      ]
+    },
+    {
       "id": "after-effects.extendscript.setTrackMatte",
       "version": 1,
       "application": "After Effects",
@@ -8096,6 +8154,55 @@
       ]
     },
     {
+      "id": "cinematic.desktop-dispatch",
+      "version": 1,
+      "application": "After Effects",
+      "category": "host",
+      "name": "Recovered desktop ExtendScript execution",
+      "supported_application_versions": {
+        "tested": [
+          "Windows AE 27.0.1x10"
+        ]
+      },
+      "operating_systems": [
+        "Windows"
+      ],
+      "dependencies": [
+        "Local media and scenario-specific native host or analysis engine"
+      ],
+      "permissions": [
+        "Authorized local inputs and output paths"
+      ],
+      "native_api_references": [],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/ae_rpc.py"
+      ],
+      "input_schema": {
+        "contract_reference": "runtime/ae_rpc.py"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "preconditions": [
+        "Scenario-specific inputs"
+      ],
+      "expected_state_changes": [
+        "Recovered desktop ExtendScript execution"
+      ],
+      "verification_strategy": "Launch desktop, verify native JSX receipt, save and reopen a project",
+      "recovery_strategy": "Inspect preserved evidence before retrying with an adjusted input or native template",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_HOST_SCOPED",
+      "evidence": [
+        "docs/audit/windows-production-verification.md"
+      ],
+      "remaining_limitations": [
+        "Windows AE 27.0.1x10. Startup may still require a fresh session or the isolated Windows console route."
+      ]
+    },
+    {
       "id": "cinematic.headless-dispatch",
       "version": 1,
       "application": "After Effects",
@@ -8536,6 +8643,406 @@
       ],
       "remaining_limitations": [
         "Supported SDR color tags and bounded per-channel tone correction. No creative or HDR mastering."
+      ]
+    },
+    {
+      "id": "cinematic.semantic-human-matte",
+      "version": 1,
+      "application": "After Effects",
+      "category": "effects",
+      "name": "Temporal human matte with native alpha routing",
+      "supported_application_versions": {
+        "tested": [
+          "Windows AE 27.0.1x10"
+        ]
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Local media and scenario-specific native host or analysis engine"
+      ],
+      "permissions": [
+        "Authorized local inputs and output paths"
+      ],
+      "native_api_references": [],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/semantic_matte.py"
+      ],
+      "input_schema": {
+        "contract_reference": "runtime/semantic_matte.py"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "preconditions": [
+        "Scenario-specific inputs"
+      ],
+      "expected_state_changes": [
+        "Temporal human matte with native alpha routing"
+      ],
+      "verification_strategy": "Run local recurrent RVM, reopen the matte layer and compare decoded soft edges",
+      "recovery_strategy": "Inspect preserved evidence before retrying with an adjusted input or native template",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_HOST_SCOPED",
+      "evidence": [
+        "docs/audit/windows-production-verification.md"
+      ],
+      "remaining_limitations": [
+        "Conformed single-shot SDR human footage. General object mattes, hair-specific ground truth and relighting remain open."
+      ]
+    },
+    {
+      "id": "cinematic.inner-edge-light-wrap",
+      "version": 1,
+      "application": "After Effects",
+      "category": "effects",
+      "name": "Editable inner-edge background light wrap",
+      "supported_application_versions": {
+        "tested": [
+          "Windows AE 27.0.1x10"
+        ]
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Local media and scenario-specific native host or analysis engine"
+      ],
+      "permissions": [
+        "Authorized local inputs and output paths"
+      ],
+      "native_api_references": [],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/native_light_wrap.py"
+      ],
+      "input_schema": {
+        "contract_reference": "runtime/native_light_wrap.py"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "preconditions": [
+        "Scenario-specific inputs"
+      ],
+      "expected_state_changes": [
+        "Editable inner-edge background light wrap"
+      ],
+      "verification_strategy": "Reopen the choker, blur and track mattes and check rendered edge and protected pixels",
+      "recovery_strategy": "Inspect preserved evidence before retrying with an adjusted input or native template",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_HOST_SCOPED",
+      "evidence": [
+        "docs/audit/windows-production-verification.md"
+      ],
+      "remaining_limitations": [
+        "Wrap strength is supplied explicitly. Geometry-aware illumination remains open."
+      ]
+    },
+    {
+      "id": "cinematic.camera-self-calibration",
+      "version": 1,
+      "application": "After Effects",
+      "category": "tracking",
+      "name": "Multi-view focal inference and editable camera solve",
+      "supported_application_versions": {
+        "tested": [
+          "Windows AE 27.0.1x10"
+        ]
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Local media and scenario-specific native host or analysis engine"
+      ],
+      "permissions": [
+        "Authorized local inputs and output paths"
+      ],
+      "native_api_references": [],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/infer_camera_intrinsics.py"
+      ],
+      "input_schema": {
+        "contract_reference": "runtime/infer_camera_intrinsics.py"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "preconditions": [
+        "Scenario-specific inputs"
+      ],
+      "expected_state_changes": [
+        "Multi-view focal inference and editable camera solve"
+      ],
+      "verification_strategy": "Check held-out epipolar error and reopen camera keys and anchors",
+      "recovery_strategy": "Inspect preserved evidence before retrying with an adjusted input or native template",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_HOST_SCOPED",
+      "evidence": [
+        "docs/audit/windows-production-verification.md"
+      ],
+      "remaining_limitations": [
+        "Assumes centered, fixed-focal, square-pixel geometry and sufficient parallax. Lens distortion and moving focal length remain open."
+      ]
+    },
+    {
+      "id": "cinematic.mocha-track-qualification",
+      "version": 1,
+      "application": "After Effects",
+      "category": "tracking",
+      "name": "Independently qualify reopened Mocha AE corner keys",
+      "supported_application_versions": {
+        "tested": [
+          "Windows AE 27.0.1x10"
+        ]
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Local media and scenario-specific native host or analysis engine"
+      ],
+      "permissions": [
+        "Authorized local inputs and output paths"
+      ],
+      "native_api_references": [],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/qualify_mocha_track.py"
+      ],
+      "input_schema": {
+        "contract_reference": "runtime/qualify_mocha_track.py"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "preconditions": [
+        "Scenario-specific inputs"
+      ],
+      "expected_state_changes": [
+        "Independently qualify reopened Mocha AE corner keys"
+      ],
+      "verification_strategy": "Cross-check native Mocha frames against independent planar geometry and reject gaps and drift",
+      "recovery_strategy": "Inspect preserved evidence before retrying with an adjusted input or native template",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_HOST_SCOPED",
+      "evidence": [
+        "docs/audit/windows-production-verification.md"
+      ],
+      "remaining_limitations": [
+        "Requires native Mocha output and independent geometry. Plugin seeding and export were driven through the UI."
+      ]
+    },
+    {
+      "id": "cinematic.separated-audio",
+      "version": 1,
+      "application": "After Effects",
+      "category": "audio",
+      "name": "Local model stem separation and editable native stem layers",
+      "supported_application_versions": {
+        "tested": [
+          "Windows AE 27.0.1x10"
+        ]
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Local media and scenario-specific native host or analysis engine"
+      ],
+      "permissions": [
+        "Authorized local inputs and output paths"
+      ],
+      "native_api_references": [],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/separate_audio.py"
+      ],
+      "input_schema": {
+        "contract_reference": "runtime/separate_audio.py"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "preconditions": [
+        "Scenario-specific inputs"
+      ],
+      "expected_state_changes": [
+        "Local model stem separation and editable native stem layers"
+      ],
+      "verification_strategy": "Validate isolated-stem fixture, exact PCM asset clock and decoded native remix",
+      "recovery_strategy": "Inspect preserved evidence before retrying with an adjusted input or native template",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_HOST_SCOPED",
+      "evidence": [
+        "docs/audit/windows-production-verification.md"
+      ],
+      "remaining_limitations": [
+        "Fixed HDemucs music model. Dialogue reconstruction, dynamic faders and beat edits remain open."
+      ]
+    },
+    {
+      "id": "cinematic.source-time-remapping",
+      "version": 1,
+      "application": "After Effects",
+      "category": "workflow",
+      "name": "Reference-guided forward retiming in editable Time Remap",
+      "supported_application_versions": {
+        "tested": [
+          "Windows AE 27.0.1x10"
+        ]
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Local media and scenario-specific native host or analysis engine"
+      ],
+      "permissions": [
+        "Authorized local inputs and output paths"
+      ],
+      "native_api_references": [],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/reference_retime.py"
+      ],
+      "input_schema": {
+        "contract_reference": "runtime/reference_retime.py"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "preconditions": [
+        "Scenario-specific inputs"
+      ],
+      "expected_state_changes": [
+        "Reference-guided forward retiming in editable Time Remap"
+      ],
+      "verification_strategy": "Recover an unambiguous frame map, reopen native keys and compare decoded frames",
+      "recovery_strategy": "Inspect preserved evidence before retrying with an adjusted input or native template",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_HOST_SCOPED",
+      "evidence": [
+        "docs/audit/windows-production-verification.md"
+      ],
+      "remaining_limitations": [
+        "Whole-frame forward sampling with repeats and up to three input frames per output step. No optical-flow synthesis or audio retiming."
+      ]
+    },
+    {
+      "id": "cinematic.reference-delivery",
+      "version": 1,
+      "application": "After Effects",
+      "category": "delivery",
+      "name": "Checkpointed reference delivery with decoded timing and fidelity checks",
+      "supported_application_versions": {
+        "tested": [
+          "Windows AE 27.0.1x10"
+        ]
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Local media and scenario-specific native host or analysis engine"
+      ],
+      "permissions": [
+        "Authorized local inputs and output paths"
+      ],
+      "native_api_references": [],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/reference_delivery.py"
+      ],
+      "input_schema": {
+        "contract_reference": "runtime/reference_delivery.py"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "preconditions": [
+        "Scenario-specific inputs"
+      ],
+      "expected_state_changes": [
+        "Checkpointed reference delivery with decoded timing and fidelity checks"
+      ],
+      "verification_strategy": "Bind native project and assets to the render and check the complete decoded time grids",
+      "recovery_strategy": "Inspect preserved evidence before retrying with an adjusted input or native template",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_HOST_SCOPED",
+      "evidence": [
+        "docs/audit/windows-production-verification.md"
+      ],
+      "remaining_limitations": [
+        "Same-rate, same-raster, same-color encodes from a qualified master. Technical gates do not establish creative quality."
+      ]
+    },
+    {
+      "id": "cinematic.reference-pq-dynamic-link",
+      "version": 1,
+      "application": "After Effects",
+      "category": "delivery",
+      "name": "Editable reference reconstruction with native 4K60 PQ output",
+      "supported_application_versions": {
+        "tested": [
+          "Windows AE 27.0.1x10"
+        ]
+      },
+      "operating_systems": [
+        "Windows",
+        "macOS"
+      ],
+      "dependencies": [
+        "Local media and scenario-specific native host or analysis engine"
+      ],
+      "permissions": [
+        "Authorized local inputs and output paths"
+      ],
+      "native_api_references": [],
+      "alternative_execution_methods": [],
+      "implementation_references": [
+        "runtime/reconstruct_reference.py#render_linked_project"
+      ],
+      "input_schema": {
+        "contract_reference": "runtime/reconstruct_reference.py#render_linked_project"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "preconditions": [
+        "Scenario-specific inputs"
+      ],
+      "expected_state_changes": [
+        "Editable reference reconstruction with native 4K60 PQ output"
+      ],
+      "verification_strategy": "Render through AME Dynamic Link and independently verify frame grid, bit depth and PQ tags",
+      "recovery_strategy": "Inspect preserved evidence before retrying with an adjusted input or native template",
+      "test_references": [],
+      "implementation_status": "IMPLEMENTED_SCOPED",
+      "verification_status": "PASS_HOST_SCOPED",
+      "evidence": [
+        "docs/audit/windows-production-verification.md"
+      ],
+      "remaining_limitations": [
+        "Verified using preconformed PQ footage and a local 12-bit ProRes preset. HDR color grading remains open."
       ]
     },
     {

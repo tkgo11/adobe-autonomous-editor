@@ -10,13 +10,12 @@ import subprocess
 import tempfile
 
 from managed_release import sha256_file
-from media_evidence import LOCAL_INPUT, first_stream, stream_map, write_json
+from media_evidence import LOCAL_INPUT, decoded_frame_count, first_stream, probe_media, stream_map, write_json
 from platform_support import find_adobe_tool
-from reconstruct_reference import decoded_frame_count, local_media
 
 
 def render_project(aerender, ffmpeg, ffprobe, project, comp, template, extension,
-                   directory, expected_frames, expected_rate, expected_raster, timeout):
+                   directory, expected_frames, expected_rate, expected_raster, timeout, *, serial=False):
     source = project.resolve(strict=True)
     if source.suffix.lower() != ".aep" or not source.is_file():
         raise ValueError("An existing native .aep file is required")
@@ -31,11 +30,14 @@ def render_project(aerender, ffmpeg, ffprobe, project, comp, template, extension
     artifact = workspace / ("render" + extension.lower())
     log = workspace / "aerender.log"
     receipt = {"ok": False, "status": "RENDERING", "workspace": str(workspace),
-               "project": str(source), "projectSha256": source_hash, "log": str(log)}
+               "project": str(source), "projectSha256": source_hash, "log": str(log),
+               "multiFrameRendering": "OFF" if serial else "HOST_DEFAULT"}
     evidence = workspace / "receipt.json"
     write_json(evidence, receipt)
     command = [aerender, "-project", str(source), "-comp", comp, "-OMtemplate", template,
                "-output", str(artifact), "-close", "DO_NOT_SAVE_CHANGES"]
+    if serial:
+        command.extend(("-mfr", "OFF", "100"))
     try:
         with log.open("xb") as handle:
             result = subprocess.run(command, stdout=handle, stderr=subprocess.STDOUT, timeout=timeout)
@@ -45,7 +47,10 @@ def render_project(aerender, ffmpeg, ffprobe, project, comp, template, extension
             raise ValueError("aerender did not write the exact requested single-file output")
         if sha256_file(source) != source_hash:
             raise ValueError("Project changed during render")
-        _, details = local_media(ffprobe, artifact)
+        probe = probe_media(ffprobe, artifact)
+        if not probe["ok"]:
+            raise ValueError(f"Cannot inspect the rendered artifact: {probe['error']}")
+        details = probe["data"]
         video = first_stream(details, "video")
         if (not video or (video["width"], video["height"]) != expected_raster or
                 any(Fraction(video.get(field) or "0") != expected_rate for field in ("avg_frame_rate", "r_frame_rate"))):
@@ -80,13 +85,15 @@ def main():
     parser.add_argument("--fps", required=True, type=Fraction)
     parser.add_argument("--raster", required=True, nargs=2, type=int, metavar=("WIDTH", "HEIGHT"))
     parser.add_argument("--timeout", type=float, default=600)
+    parser.add_argument("--serial", action="store_true", help="Disable multi-frame rendering for this native render")
     args = parser.parse_args()
     executables = (find_adobe_tool("aerender"), shutil.which("ffmpeg"), shutil.which("ffprobe"))
     if not all(executables):
         parser.error("aerender, FFmpeg and FFprobe are required")
     try:
         receipt = render_project(*executables, args.project, args.comp, args.output_template, args.extension,
-                                 args.output_directory, args.frames, args.fps, tuple(args.raster), args.timeout)
+                                 args.output_directory, args.frames, args.fps, tuple(args.raster), args.timeout,
+                                 serial=args.serial)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     print(json.dumps(receipt, ensure_ascii=True, indent=2))
