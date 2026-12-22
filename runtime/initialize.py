@@ -152,7 +152,8 @@ def preferred_editors(editor_priority: str, crafting: dict, tools: dict) -> list
 def routing_rule(editor_priority: str) -> str:
     if editor_priority == "adobe-only":
         return "Use only installed Adobe Premiere Pro or After Effects capabilities; do not create FilmCraft or EffectCraft actions."
-    return ("Prefer the matching Crafting App for the operation. Use a scoped Adobe fallback after known non-dispatch. "
+    return ("Prefer FilmCraft for editorial work and EffectCraft for VFX when the engine supports the operation. "
+            "Use a scoped Adobe fallback after known non-dispatch. "
             "Reconcile an unknown mutation before selecting another engine.")
 
 

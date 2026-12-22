@@ -465,7 +465,10 @@ def main():
     check(not initializer.should_prepare_adobe("crafting-first", True), "crafting-first initialization must defer Adobe startup")
     check(initializer.should_prepare_adobe("adobe-only", True), "adobe-only auto initialization must prepare Adobe")
     check(initializer.safe_ae_probe_plan() == {"actions": []}, "AE probe must not mutate or close a project")
-    check("Crafting App CLI first" in initializer.routing_rule("crafting-first"), "crafting-first routing rule mismatch")
+    crafting_rule = initializer.routing_rule("crafting-first")
+    check("FilmCraft for editorial" in crafting_rule and "EffectCraft for VFX" in crafting_rule
+          and "after known non-dispatch" in crafting_rule and "Reconcile an unknown mutation" in crafting_rule,
+          "crafting-first routing rule must cover engine selection, fallback and unknown outcomes")
     adobe_rule = initializer.routing_rule("adobe-only")
     check("only installed Adobe" in adobe_rule and "do not create FilmCraft or EffectCraft" in adobe_rule, "adobe-only routing rule permits Crafting Apps")
     check(
