@@ -114,7 +114,7 @@ def main():
     check(m["manifestVersion"] == 5, "UXP manifest must be v5")
     check(m["host"]["minVersion"] == "25.6.0", "Premiere minimum mismatch")
     domains = m.get("requiredPermissions", {}).get("network", {}).get("domains", [])
-    check(any("127.0.0.1:8765" in x for x in domains), "Premiere broker permission missing")
+    check(domains == "all" or any("127.0.0.1:8765" in x for x in domains), "Premiere broker permission missing")
 
     js = (ROOT / "templates/premiere-uxp/index.js").read_text()
     for op in [
@@ -465,7 +465,10 @@ def main():
     check(not initializer.should_prepare_adobe("crafting-first", True), "crafting-first initialization must defer Adobe startup")
     check(initializer.should_prepare_adobe("adobe-only", True), "adobe-only auto initialization must prepare Adobe")
     check(initializer.safe_ae_probe_plan() == {"actions": []}, "AE probe must not mutate or close a project")
-    check("Crafting App CLI first" in initializer.routing_rule("crafting-first"), "crafting-first routing rule mismatch")
+    crafting_rule = initializer.routing_rule("crafting-first")
+    check("FilmCraft for editorial" in crafting_rule and "EffectCraft for VFX" in crafting_rule
+          and "after known non-dispatch" in crafting_rule and "Reconcile an unknown mutation" in crafting_rule,
+          "crafting-first routing rule must cover engine selection, fallback and unknown outcomes")
     adobe_rule = initializer.routing_rule("adobe-only")
     check("only installed Adobe" in adobe_rule and "do not create FilmCraft or EffectCraft" in adobe_rule, "adobe-only routing rule permits Crafting Apps")
     check(
@@ -916,7 +919,8 @@ def main():
                     result = executor.primitive({"engine": "filmcraft", "argv": ["inspect", "sequence"]})
                 check(result["ok"] and result["json"]["args"] == ["inspect", "sequence"], "FilmCraft execution-plan engine failed")
                 empty_crafting = executor.primitive({"engine": "filmcraft", "argv": []})
-                check(not empty_crafting["ok"] and "non-empty" in empty_crafting["error"], "empty FilmCraft action was executed")
+                check(not empty_crafting["ok"] and empty_crafting["outcome"] == "NOT_DISPATCHED"
+                      and "non-empty" in empty_crafting["error"], "empty FilmCraft action was not rejected during validation")
                 executor.env = {"tools": {}}
                 with mock.patch.object(execute_plan, "find_adobe_tool", return_value=None):
                     unavailable = executor.activate_premiere_fallback()
@@ -1101,13 +1105,23 @@ def main():
             try:
                 time.sleep(0.5)
                 asyncio.run(broker_roundtrip(pport, cport, secret))
+                deadline = time.monotonic() + 5
+                state = {}
+                while time.monotonic() < deadline:
+                    try:
+                        state = json.loads(state_path.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        pass
+                    if state.get("forwarded_requests", 0) >= 1:
+                        break
+                    time.sleep(0.05)
             finally:
                 broker.terminate()
                 try:
                     broker.wait(timeout=3)
                 except subprocess.TimeoutExpired:
                     broker.kill()
-            state = json.loads(state_path.read_text())
+                    broker.wait(timeout=3)
             check(state.get("pid") and state.get("control_port") == cport, "broker state file incomplete")
             check(state.get("forwarded_requests", 0) >= 1, "forwarded request not recorded in state")
         except ImportError:

@@ -23,12 +23,13 @@ from pathlib import Path
 
 from ae_rpc import compile_jsx, dispatch as ae_dispatch
 from broker_util import start_broker
-from crafting_apps import matches_trusted_cli, run_cli as run_crafting_cli
+from crafting_apps import matches_trusted_cli, prepare_command, probe as probe_crafting_cli, run_cli as run_crafting_cli
 from managed_release import job_machine_state, sha256_file
 from desktop_driver import run_steps
 from execution_journal import Journal, atomic_report, operation_records
 from operation_contracts import (
-    EVIDENCE_ENGINES, assertion_results, canonical_json, is_read_only, validate_plan, verification_actions,
+    CRAFTING_ENGINES, EVIDENCE_ENGINES, assertion_results, canonical_json, initialized_editor_policy, is_read_only,
+    validate_plan, verification_actions,
 )
 from package_bridge import package as package_premiere_bridge
 from platform_support import find_adobe_tool, find_upia, launch_application, upia_install_command
@@ -112,17 +113,16 @@ def _walk_actions(actions):
         if not isinstance(action, dict):
             continue
         yield action
-        verify = action.get("verify")
-        if isinstance(verify, dict):
-            yield from _walk_actions([verify])
-        elif isinstance(verify, list):
-            yield from _walk_actions(verify)
+        for field in ("acceptance", "verify"):
+            checks = verification_actions(action, field)
+            if isinstance(checks, list):
+                yield from _walk_actions(checks)
         fallbacks = action.get("fallbacks")
         if isinstance(fallbacks, list):
             yield from _walk_actions(fallbacks)
 
 
-def validate_editor_policy(plan: dict, initialized_policy: str, *, allow_shell=False) -> str:
+def validate_editor_policy(plan: dict, initialized_policy: str, *, allow_shell=False, allow_crafting_argv=False) -> str:
     """Require the plan to stay within the policy recorded at initialization."""
     if initialized_policy not in {"crafting-first", "adobe-only"}:
         raise SystemExit("Execution requires an initialized editor policy in capability_matrix.json or init_state.json")
@@ -134,13 +134,16 @@ def validate_editor_policy(plan: dict, initialized_policy: str, *, allow_shell=F
     if initialized_policy == "adobe-only":
         violations = [
             action.get("engine") for action in _walk_actions(plan.get("actions", []))
-            if action.get("engine") in {"filmcraft", "effectcraft", "shell"}
+            if action.get("engine") in CRAFTING_ENGINES | {"shell"}
         ]
         if violations:
             engines = ", ".join(sorted(set(violations)))
             raise SystemExit(f"Adobe-only policy forbids these engines: {engines}")
     if not allow_shell and any(action.get("engine") == "shell" for action in _walk_actions(plan.get("actions", []))):
         raise SystemExit("Local shell actions require operator authorization with --allow-shell")
+    if not allow_crafting_argv and any(action["engine"] in CRAFTING_ENGINES and "argv" in action
+                                       for action in _walk_actions(plan.get("actions", []))):
+        raise SystemExit("Legacy Crafting argv actions require operator authorization with --allow-crafting-argv")
     return initialized_policy
 
 
@@ -154,10 +157,7 @@ class Executor:
         self.env = json.loads((job / "analysis/environment.json").read_text(encoding="utf-8"))
         self.capabilities = _read_json(job / "plans/capability_matrix.json")
         self.init_state = _read_json(job / "plans/init_state.json")
-        self.editor_policy = (
-            ((self.capabilities.get("routing") or {}).get("policy"))
-            or self.init_state.get("editor_priority")
-        )
+        self.editor_policy = initialized_editor_policy(self.capabilities, self.init_state)
         self.machine_state = job_machine_state(job)
         self.bridge_marker = self.machine_state / "premiere-bridge-install.json" if self.machine_state else None
         restore_media_path(self.env, job)
@@ -273,20 +273,52 @@ class Executor:
         recovery["error"] = last_error or "Premiere bridge did not connect before timeout"
         return recovery
 
-    def primitive(self, a, *, allow_activation=True):
+    def crafting_executable(self, engine):
+        if getattr(self, "editor_policy", None) == "adobe-only":
+            raise ValueError("Adobe-only policy forbids Crafting Apps execution")
+        executable = (self.env.get("tools") or {}).get(f"{engine}_cli")
+        if not executable:
+            raise ValueError(f"{engine}-cli executable unavailable")
+        if not matches_trusted_cli(engine, executable, self.machine_state):
+            raise ValueError(f"{engine}-cli path is not a verified managed executable or the current PATH selection")
+        return executable
+
+    def prepare_crafting_action(self, action):
+        engine = action["engine"]
+        executable = self.crafting_executable(engine)
+        binary_digest = sha256_file(Path(executable))
+        initial = self.capabilities.get("crafting_apps", {}).get(engine, {})
+        if initial.get("binary_sha256") not in (None, binary_digest):
+            raise ValueError(f"{engine}-cli changed since job initialization")
+        observation = probe_crafting_cli(engine, executable)
+        if not observation["available"] or sha256_file(Path(executable)) != binary_digest:
+            raise ValueError(f"{engine} command catalog unavailable for the trusted executable")
+        argv, inputs, outputs = prepare_command(engine, observation, action["op"], action["args"], self.job)
+        return executable, binary_digest, argv, inputs, outputs, observation.get("version")
+
+    def primitive(self, a, *, allow_activation=True, crafting=None):
         engine = a.get("engine")
-        if engine in {"filmcraft", "effectcraft"}:
-            tool_key = f"{engine}_cli"
-            executable = (self.env.get("tools") or {}).get(tool_key)
-            if not executable:
-                return {"ok": False, "outcome": "NOT_DISPATCHED", "error": f"{engine}-cli executable unavailable"}
+        if engine in CRAFTING_ENGINES:
+            if "op" in a:
+                try:
+                    executable, binary_digest, argv, _, _, version = crafting or self.prepare_crafting_action(a)
+                    if sha256_file(Path(executable)) != binary_digest:
+                        raise ValueError(f"{engine}-cli changed before dispatch")
+                except (OSError, ValueError) as exc:
+                    return {"ok": False, "outcome": "NOT_DISPATCHED", "error": str(exc)}
+                result = run_crafting_cli(executable, argv, timeout=float(a.get("timeout", 3600)), cwd=str(self.job))
+                if sha256_file(Path(executable)) != binary_digest:
+                    raise ValueError(f"{engine}-cli changed during execution")
+                return {**result, "command": a["op"], "version": version, "binarySha256": binary_digest}
             argv = a.get("argv")
             if not isinstance(argv, list) or not argv or not all(
                 isinstance(x, (str, int, float)) and not isinstance(x, bool) for x in argv
             ):
                 return {"ok": False, "outcome": "NOT_DISPATCHED", "error": f"{engine} action requires a non-empty argv array"}
-            if not matches_trusted_cli(engine, executable, self.machine_state):
-                return {"ok": False, "outcome": "NOT_DISPATCHED", "error": f"{engine}-cli path is not a verified managed executable or the current PATH selection"}
+            try:
+                executable = self.crafting_executable(engine)
+            except (OSError, ValueError) as exc:
+                return {"ok": False, "outcome": "NOT_DISPATCHED", "error": str(exc)}
             return run_crafting_cli(
                 executable,
                 [str(x) for x in argv],
@@ -347,6 +379,17 @@ class Executor:
             except (ValueError, OSError) as exc:
                 return {"ok": False, "outcome": "NOT_DISPATCHED", "error": str(exc)}
             return ae_dispatch(afterfx, jsx, result, float(a.get("timeout", 120)))
+
+        if engine == "media_encoder":
+            from ame_rpc import run as run_ame
+            args = dict(a.get("args", {}))
+            try:
+                if args.get("output"):
+                    args["output"] = str(job_path(self.job, args["output"]))
+                receipt = run_ame(args, self.job, float(a.get("timeout", 300)))
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                return {"ok": False, "outcome": "UNKNOWN_OUTCOME", "error": str(exc)}
+            return {**receipt, "outcome": "RESPONSE_RECEIVED" if receipt.get("ok") else "UNKNOWN_OUTCOME"}
 
         if engine == "artifact":
             path = job_path(self.job, a["path"])
@@ -447,29 +490,52 @@ class Executor:
         if depth > 4:
             return {"ok": False, "outcome": "NOT_DISPATCHED", "error": "fallback nesting limit exceeded"}
         engine = action["engine"]
-        checks = (*inherited_checks, *verification_actions(action))
+        acceptance = verification_actions(action, "acceptance")
+        route_checks = verification_actions(action)
+        checks = (*inherited_checks, *acceptance, *route_checks)
         mutation = not is_read_only(action)
         if mutation and engine not in EVIDENCE_ENGINES and not checks:
             return {"ok": False, "outcome": "NOT_DISPATCHED", "error": "mutation requires verification"}
 
+        crafting = None
+        required_artifacts = set()
+        preflight_error = None
         try:
             required_artifact = premiere_output_path(self.job, action) if engine == "premiere" else None
-            if required_artifact is not None and not any(
+            if engine == "media_encoder" and action.get("args", {}).get("operation") != "inspect":
+                required_artifact = job_path(self.job, action["args"]["output"])
+            if required_artifact is not None:
+                required_artifacts.add(required_artifact)
+            if engine in CRAFTING_ENGINES and "op" in action:
+                crafting = self.prepare_crafting_action(action)
+                required_artifacts.update(crafting[4])
+                if crafting[4] and not any(
+                    check["engine"] == engine and is_read_only(check) and check.get("assertions")
+                    and check.get("args", {}).get("project")
+                    and job_path(self.job, check["args"]["project"]) in required_artifacts
+                    for check in checks
+                ):
+                    raise ValueError("Crafting checkpoints require a native inspection of the saved project")
+            if any(not any(
                 check["engine"] == "artifact" and check.get("durable", True)
-                and job_path(self.job, check["path"]) == required_artifact for check in checks
-            ):
-                raise ValueError("Premiere export requires a durable artifact check of its exact output path")
+                and job_path(self.job, check["path"]) == path for check in checks
+            ) for path in required_artifacts):
+                raise ValueError("Native output requires a durable artifact check of its exact output path")
         except (OSError, ValueError) as exc:
-            return {"ok": False, "outcome": "NOT_DISPATCHED", "error": str(exc)}
+            preflight_error = str(exc)
 
         attempts = []
         retries = action.get("retries", 0)
         for attempt in range(retries + 1):
             started = time.monotonic()
+            if preflight_error is not None:
+                result = {"ok": False, "outcome": "NOT_DISPATCHED", "error": preflight_error}
+                attempts.append({"attempt": attempt + 1, "elapsed": time.monotonic() - started, "result": result})
+                break
             try:
                 files = evidence_paths(self.job, engine, action) if engine in EVIDENCE_ENGINES else []
                 before = {path: file_signature(path) for path in files}
-                inputs = evidence_inputs(action) if files else []
+                inputs = crafting[3] if crafting else evidence_inputs(action)
                 input_stamps = [artifact_stamp(path) for path in inputs]
                 output_candidates = {
                     str(path): artifact_stamp(path) for path in (
@@ -482,7 +548,8 @@ class Executor:
             except (OSError, ValueError) as exc:
                 return {"ok": False, "outcome": "NOT_DISPATCHED", "error": str(exc), "attempts": attempts}
             try:
-                result = self.primitive(action, allow_activation=not probe)
+                kwargs = {"crafting": crafting} if crafting else {}
+                result = self.primitive(action, allow_activation=not probe, **kwargs)
                 if not isinstance(result, dict):
                     result = {"ok": False, "error": f"unexpected result type: {type(result).__name__}"}
                 canonical_json(result)
@@ -490,6 +557,10 @@ class Executor:
                     if on_verify:
                         on_verify()
                     result = verify_evidence(engine, self.job, result, before, input_stamps)
+                if result.get("ok") is True and (engine == "media_encoder" or crafting):
+                    if any(artifact_stamp(Path(stamp["path"])) != stamp for stamp in input_stamps):
+                        raise ValueError("Native operation input changed during execution")
+                    result["inputDigests"] = input_stamps
                 if result.get("ok") is True and action.get("assertions"):
                     assertions = assertion_results(result, action["assertions"])
                     result = {**result, "ok": all(row["ok"] for row in assertions), "assertions": assertions}
@@ -508,16 +579,19 @@ class Executor:
                 on_verify()
             verification = self.verify(checks)
             verified = all(row.get("ok") is True for row in verification)
-            if verified and required_artifact is not None:
+            observed = reviewed_artifacts(checks, verification) if verified else []
+            if verified and required_artifacts:
                 try:
-                    current = artifact_stamp(required_artifact)
-                    verified = (current["exists"] and required_artifact.stat().st_size > 0
-                                and current != output_candidates[str(required_artifact)])
-                except OSError:
+                    for path in required_artifacts:
+                        current = artifact_stamp(path)
+                        if (not current["exists"] or path.stat().st_size == 0
+                                or current == output_candidates[str(path)] or current not in observed):
+                            verified = False
+                            break
+                except (OSError, ValueError):
                     verified = False
             if verified:
                 evidence = {**result, "verification": verification} if verification else result
-                observed = reviewed_artifacts(checks, verification)
                 produced = [stamp for stamp in observed if stamp["exists"] and stamp != output_candidates.get(stamp["path"])]
                 return {
                     "ok": True, "outcome": "VERIFIED", "selected": "primary", "result": evidence, "attempts": attempts,
@@ -531,8 +605,9 @@ class Executor:
             return {"ok": False, "outcome": "UNKNOWN_OUTCOME", "result": result, "attempts": attempts}
 
         fallbacks = []
+        shared_checks = (*inherited_checks, *(acceptance or route_checks))
         for index, fallback in enumerate(action.get("fallbacks", [])):
-            candidate = self.execute_action(fallback, depth + 1, checks, on_verify)
+            candidate = self.execute_action(fallback, depth + 1, shared_checks, on_verify)
             fallbacks.append({"index": index, "result": candidate})
             if candidate.get("ok") is True:
                 return {
@@ -609,6 +684,9 @@ def file_signature(path):
 
 
 def evidence_inputs(action):
+    if action.get("engine") == "media_encoder":
+        return [Path(value).resolve() for key, value in action.get("args", {}).items()
+                if key in {"source", "preset", "project"}]
     if action.get("engine") not in EVIDENCE_ENGINES:
         return []
     keys = ("media", "spec", "captions") if action["engine"] == "qc" else ("media",)
@@ -679,13 +757,19 @@ def verify_resumed_outcome(executor, action, result):
         for stored in result["durableArtifacts"]:
             if artifact_stamp(job_path(executor.job, stored["path"])) != stored:
                 raise ValueError(f"Artifact changed since verification: {stored['path']}")
-        permitted_inputs = {path for candidate in _walk_actions([action]) for path in evidence_inputs(candidate)}
+        candidates = list(_walk_actions([action]))
+        permitted_inputs = {path for candidate in candidates for path in evidence_inputs(candidate)}
+        structured_crafting = any(candidate["engine"] in CRAFTING_ENGINES and "op" in candidate for candidate in candidates)
         stored_inputs = result.get("durableInputs")
-        if stored_inputs is None and permitted_inputs:
+        if stored_inputs is None and (permitted_inputs or structured_crafting):
             raise ValueError("Journal entry predates input integrity checks")
         for stored in stored_inputs or []:
             path = Path(stored["path"])
-            if path not in permitted_inputs or artifact_stamp(path) != stored:
+            if path not in permitted_inputs and not (
+                structured_crafting and path.is_absolute() and job_path(executor.job, path) == path
+            ):
+                raise ValueError(f"Evidence input outside the operation scope: {path}")
+            if artifact_stamp(path) != stored:
                 raise ValueError(f"Evidence input changed since verification: {path}")
         reread = executor.verify(result["durableChecks"])
         if any(row.get("ok") is not True for row in reread):
@@ -700,6 +784,47 @@ def _measured_absence(verification):
         bool(verification) and any(not row.get("ok") for row in verification)
         and all(row.get("attempts") and row["attempts"][-1]["result"].get("assertions") for row in verification)
     )
+
+
+def measured_preflight_absence(job, action, checks, verification):
+    if _measured_absence(verification):
+        return True
+    if action["engine"] not in CRAFTING_ENGINES or "op" not in action or len(checks) != len(verification):
+        return False
+    try:
+        checkpoint = job_path(job, action["args"]["checkpoint"])
+        missing_checkpoint = any(
+            check["engine"] == "artifact" and job_path(job, check["path"]) == checkpoint
+            and row.get("result", {}).get("exists") is False and not row.get("ok")
+            for check, row in zip(checks, verification)
+        )
+        return missing_checkpoint and all(
+            (row.get("attempts") and row["attempts"][-1]["result"].get("assertions"))
+            or (check["engine"] == action["engine"] and is_read_only(check)
+                and row.get("outcome") == "NOT_DISPATCHED"
+                and job_path(job, check["args"]["project"]) == checkpoint)
+            for check, row in zip(checks, verification)
+        )
+    except (KeyError, OSError, ValueError):
+        return False
+
+
+def reconciliation_input_stamps(executor, action):
+    paths = set()
+    for candidate in _walk_actions([action]):
+        if candidate["engine"] in CRAFTING_ENGINES and "op" in candidate and not is_read_only(candidate):
+            paths.update(executor.prepare_crafting_action(candidate)[3])
+    stamps = [artifact_stamp(path) for path in sorted(paths)]
+    if any(not stamp["exists"] for stamp in stamps):
+        raise ValueError("Reconciliation requires readable declared Crafting inputs")
+    return stamps
+
+
+def reconciliation_inputs_match(job, stamps):
+    try:
+        return all(artifact_stamp(job_path(job, stamp["path"])) == stamp for stamp in stamps)
+    except (OSError, ValueError):
+        return False
 
 
 def _unknown_outcome(previous):
@@ -729,7 +854,7 @@ def run_plan(executor, plan, plan_path, output, policy):
         for index, (action, (key, fingerprint)) in enumerate(zip(actions, operations)):
             started = time.monotonic()
             sensitive = any(not is_read_only(candidate) for candidate in _walk_actions([action]))
-            checks = verification_actions(action)
+            checks = (*verification_actions(action, "acceptance"), *verification_actions(action))
             existing = journal.lookup(key) if sensitive else None
             resumed = bool(existing and existing[1] == "VERIFIED")
             unresolved = journal.uncertain_operations() if sensitive else set()
@@ -739,15 +864,18 @@ def run_plan(executor, plan, plan_path, output, policy):
             elif unresolved:
                 previous = json.loads(existing[2]) if existing and existing[2] else None
                 result = _unknown_outcome(previous)
-                if unresolved == {key} and action.get("reconcileOnResume") and previous and _measured_absence(previous.get("before", [])):
+                if unresolved == {key} and action.get("reconcileOnResume") and previous and measured_preflight_absence(
+                    executor.job, action, checks, previous.get("before", []),
+                ):
                     phase("VERIFYING", key)
                     after = executor.verify(checks)
-                    if all(row.get("ok") is True for row in after):
+                    input_stamps = previous.get("beforeInputs", [])
+                    if all(row.get("ok") is True for row in after) and reconciliation_inputs_match(executor.job, input_stamps):
                         result = {
                             "ok": True, "outcome": "VERIFIED", "selected": "reconciled",
                             "before": previous["before"], "verification": after,
                             "durableArtifacts": reviewed_artifacts(checks, after),
-                            "durableInputs": [], "producedArtifacts": [],
+                            "durableInputs": input_stamps, "producedArtifacts": [],
                             "durableChecks": [check for check in checks if check["engine"] != "artifact" and check.get("durable")],
                         }
                         journal.result(key, result["outcome"], result)
@@ -759,7 +887,7 @@ def run_plan(executor, plan, plan_path, output, policy):
                 baseline = {}
                 if action.get("reconcileOnResume"):
                     prior = executor.verify(checks)
-                    if not _measured_absence(prior):
+                    if not measured_preflight_absence(executor.job, action, checks, prior):
                         result = {
                             "ok": False, "outcome": "NOT_DISPATCHED",
                             "error": "Reconciliation requires a measured unsatisfied preflight postcondition",
@@ -767,7 +895,14 @@ def run_plan(executor, plan, plan_path, output, policy):
                         }
                         payload["results"].append({"index": index, "engine": action["engine"], "result": result})
                         break
-                    baseline["before"] = prior
+                    try:
+                        input_stamps = reconciliation_input_stamps(executor, action)
+                    except (OSError, ValueError) as exc:
+                        payload["results"].append({"index": index, "engine": action["engine"], "result": {
+                            "ok": False, "outcome": "NOT_DISPATCHED", "error": str(exc),
+                        }})
+                        break
+                    baseline.update(before=prior, beforeInputs=input_stamps)
                 if sensitive:
                     journal.intent(key, fingerprint, baseline)
                 result = executor.execute_action(action, on_verify=lambda: phase("VERIFYING", key))
@@ -801,6 +936,7 @@ def main():
     ap.add_argument("--skill-root", required=True)
     ap.add_argument("--control-uri", default="ws://127.0.0.1:8766")
     ap.add_argument("--allow-shell", action="store_true", help="Authorize trusted local shell actions under crafting-first")
+    ap.add_argument("--allow-crafting-argv", action="store_true", help="Authorize legacy local Crafting CLI argument lists")
     ns = ap.parse_args()
 
     job = Path(ns.job_root).resolve()
@@ -810,7 +946,9 @@ def main():
     validate_plan(plan, strict=True)
     try:
         ex = Executor(job, skill, ns.control_uri, allow_shell=ns.allow_shell)
-        editor_policy = validate_editor_policy(plan, ex.editor_policy, allow_shell=ns.allow_shell)
+        editor_policy = validate_editor_policy(
+            plan, ex.editor_policy, allow_shell=ns.allow_shell, allow_crafting_argv=ns.allow_crafting_argv,
+        )
         out = job_path(job, plan.get("report", "logs/execution-report.json"))
         if not out.is_relative_to(job / "logs") or out == plan_path.resolve():
             raise ValueError("Execution report must be a JSON file under job logs, separate from the plan")

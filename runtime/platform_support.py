@@ -32,7 +32,7 @@ PATH_NAMES = {
 }
 
 
-def find_adobe_tool(kind: str, system: str | None = None, roots: list[Path] | None = None) -> str | None:
+def find_adobe_tools(kind: str, system: str | None = None, roots: list[Path] | None = None) -> list[str]:
     hits: list[Path] = []
     system = system or platform.system()
     if system == "Windows":
@@ -58,8 +58,13 @@ def find_adobe_tool(kind: str, system: str | None = None, roots: list[Path] | No
             path = shutil.which(name)
             if path:
                 hits.append(Path(path))
-    files = [path.resolve() for path in hits if path.is_file() and os.access(path, os.X_OK)]
-    return str(sorted(files, key=lambda path: str(path), reverse=True)[0]) if files else None
+    files = {str(path.resolve()) for path in hits if path.is_file() and os.access(path, os.X_OK)}
+    return sorted(files, reverse=True)
+
+
+def find_adobe_tool(kind: str, system: str | None = None, roots: list[Path] | None = None) -> str | None:
+    tools = find_adobe_tools(kind, system, roots)
+    return tools[0] if tools else None
 
 
 def app_bundle(executable: str | Path) -> Path | None:

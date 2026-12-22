@@ -11,6 +11,8 @@
 Windows PowerShell에서 실행한다.
 
 ```powershell
+# Optional on Windows. Each call starts an isolated console host.
+$env:AAE_AFTERFX_DISPATCH = "headless"
 python tests/host_ae.py --run --afterfx "C:\Program Files\Adobe\Adobe After Effects 2025\Support Files\AfterFX.exe" --output-template "Lossless" --output-extension .avi
 ```
 
@@ -40,3 +42,27 @@ python tests/host_ae.py --help
 [Adobe 스크립팅 개요](https://helpx.adobe.com/after-effects/using/scripts.html) · [ExtendScript 실행 경로](https://ae-scripting.docsforadobe.dev/introduction/overview/#running-scripts-from-the-command-line-a-batch-file-or-an-applescript-script) · [Project.dirty](https://ae-scripting.docsforadobe.dev/general/project/#projectdirty) · [Layer.id](https://ae-scripting.docsforadobe.dev/layer/layer/#layerid)
 
 독립 실행에서 열려 있던 프로젝트를 변경하려면 계획에 정확한 `expectedProjectPath` 또는 승인된 `jobRoot`를 지정한다. 같은 호출에서 새로 생성하거나 연 프로젝트도 변경할 수 있다. 이미 열려 있는 프로젝트에 대한 `openProject` 확인은 그 프로젝트의 변경 권한을 추가하지 않는다. 효과, 마스크 및 속성 이름이 중복되면 호스트에서 읽은 인덱스를 명시하고 가능한 경우 예상 이름도 함께 전달한다.
+
+## 그린스크린 합성
+
+빈 AE 세션에서 초기화된 작업 경로와 두 개의 SDR 소스를 지정한다. 두 소스의 해상도와 프레임 레이트는 같아야 하며 배경은 전체 전경 구간을 덮어야 한다. 두 출력 템플릿은 확장자에 맞는 단일 파일을 생성해야 한다. 매트용 템플릿은 RGB와 알파를 포함해야 한다.
+
+```powershell
+python runtime/composite_green_screen.py foreground.mov background.mov --job-root job --matte-output-template "High Quality with Alpha" --output-template "High Quality" --extension .mov
+```
+
+실행 결과와 편집 가능한 AEP는 작업 경로의 `projects/green-screen-*`에 저장된다. 원본 전경 오디오가 있으면 별도의 레이어로 유지한다. 렌더에서 샘플링한 매트와 전경 및 배경의 내부 영역을 검사한다. 머리카락 등의 경계와 조명 일치는 별도의 영상 검토가 필요하다.
+
+고정 카메라로 전경과 동일하게 촬영한 클린 플레이트 영상이 있으면 `--clean-plate clean.mov`를 사용한다. 최대 240프레임에서 단일 피사체의 윤곽을 프레임별로 추출해 편집 가능한 AE 마스크 경로를 만든다. 다른 피사체가 겹치거나 피사체가 화면 밖으로 나가면 실행을 중단한다.
+
+## Motion tracks and existing-project render
+
+Install `runtime/requirements-tracking.txt` for the OpenCV analyzer. The ROI is in source pixels on the first frame of the window. Use `similarity` for a textured 2D target, `planar` for a flat surface, and `camera --intrinsics FX FY CX CY` for a calibrated, undistorted rigid scene. The camera solution is relative to its bootstrap baseline. Editable camera export requires equal focal lengths in pixels and a centered principal point.
+
+```powershell
+python runtime/track_motion.py plate.mov --mode planar --roi 42 38 222 161 --count 16 --out track.json --overlay insert.png --ae-plan actions.json --ae-project track.aep --execute-ae
+python runtime/calibrate_lens.py checkerboard.mov --inner-corners 9 6 --square-mm 25 --frame-count 96 --sample-step 3 --out lens.json
+python runtime/aerender_project.py track.aep --comp "Measured motion" --output-template "Lossless" --extension .avi --output-directory renders --frames 16 --fps 24 --raster 320 240
+```
+
+Without `--execute-ae`, the tracking command only compiles the requested plan. Native execution checks the editable properties after reopening. Unobserved spans split the output layers and return a partial result. Lens calibration is valid for the recorded focus, zoom, raster and stabilization settings and requires a filmed board with varied poses and coverage. The existing-project renderer uses Adobe's `aerender`, checks the exact requested artifact and independently decodes it.

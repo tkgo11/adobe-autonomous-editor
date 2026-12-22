@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "After Effects source-based audio edit plan",
+  "type": "object",
+  "required": ["version", "clips"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {"const": 1},
+    "sources": {
+      "type": "array", "maxItems": 32,
+      "items": {
+        "type": "object", "required": ["path"], "additionalProperties": false,
+        "properties": {"path": {"type": "string", "minLength": 1}}
+      }
+    },
+    "clips": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source", "sourceStartSeconds", "timelineStartSeconds", "durationSeconds"],
+        "properties": {
+          "source": {"type": "integer", "minimum": 0},
+          "sourceStartSeconds": {"type": "number", "minimum": 0},
+          "timelineStartSeconds": {"type": "number", "minimum": 0},
+          "durationSeconds": {"type": "number", "exclusiveMinimum": 0},
+          "gainDb": {
+            "type": "array", "minItems": 2, "maxItems": 2,
+            "items": {"type": "number", "minimum": -192, "maximum": 12}
+          }
+        }
+      }
+    }
+  }
+}

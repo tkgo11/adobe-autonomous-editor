@@ -100,6 +100,54 @@ class ExecutionSafetyTests(unittest.TestCase):
         self.assertEqual(self.artifact.read_text(), "fallback")
         self.assertEqual(json.loads(result.stdout)["results"][0]["result"]["selected"], "fallback[0]")
 
+    def test_structured_crafting_fallback_has_route_specific_checkpoint(self):
+        unavailable = {
+            "engine": "filmcraft", "op": "sequence.create",
+            "args": {"params": {"name": "Fixture"}, "checkpoint": "projects/filmcraft/edit.fcproj"},
+            "verify": {**self.verify_size(7), "path": "projects/filmcraft/edit.fcproj"},
+            "acceptance": self.verify_size(8),
+            "fallbacks": [self.writer("fallback")],
+        }
+        result = self.run_plan([unavailable])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        operation = json.loads(result.stdout)["results"][0]["result"]
+        self.assertEqual(operation["selected"], "fallback[0]")
+        self.assertEqual(operation["attempts"][0]["result"]["outcome"], "NOT_DISPATCHED")
+        self.assertEqual(self.artifact.read_text(), "fallback")
+
+    def test_conflicting_initialized_policy_blocks_dispatch(self):
+        (self.job / "plans/capability_matrix.json").write_text(
+            '{"routing":{"policy":"adobe-only"}}', encoding="utf-8",
+        )
+        result = self.run_plan([self.writer("primary", verify=self.verify_size(7))])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("policy records disagree", result.stderr)
+        self.assertFalse(self.artifact.exists())
+
+    def test_legacy_crafting_argv_requires_explicit_authorization(self):
+        plan = {"actions": [{"engine": "filmcraft", "argv": ["commands", "--json"], "verify": self.verify_size(7)}]}
+        with self.assertRaisesRegex(SystemExit, "--allow-crafting-argv"):
+            execute_plan.validate_editor_policy(plan, "crafting-first")
+        self.assertEqual(execute_plan.validate_editor_policy(
+            plan, "crafting-first", allow_crafting_argv=True,
+        ), "crafting-first")
+
+    def test_reconciliation_recognizes_independently_absent_checkpoint(self):
+        path = "projects/filmcraft/edit.fcproj"
+        action = {"engine": "filmcraft", "op": "file.newSequence", "args": {"checkpoint": path}}
+        checks = [
+            {"engine": "artifact", "path": path},
+            {"engine": "filmcraft", "op": "sequence.inspect", "args": {"project": path}},
+        ]
+        evidence = [
+            {"ok": False, "result": {"exists": False},
+             "attempts": [{"result": {"assertions": [{"ok": False}]}}]},
+            {"ok": False, "outcome": "NOT_DISPATCHED"},
+        ]
+        self.assertTrue(execute_plan.measured_preflight_absence(self.job, action, checks, evidence))
+        checks[1]["args"]["project"] = "projects/filmcraft/other.fcproj"
+        self.assertFalse(execute_plan.measured_preflight_absence(self.job, action, checks, evidence))
+
     def test_verified_operation_is_persisted_before_later_uncertain_result(self):
         verified = self.writer("first", verify={**self.verify_size(5), "durable": False})
         failure = self.writer("second", extra="raise SystemExit(9)", verify=self.verify_size(5))
@@ -308,6 +356,7 @@ class ExecutionSafetyTests(unittest.TestCase):
 
         with patch.object(execute_plan, "find_adobe_tool", return_value="discovered-host"), \
                 patch.object(execute_plan, "find_upia", return_value="discovered-installer"), \
+                patch.object(execute_plan, "upia_install_command", side_effect=lambda tool, path: [tool, path]), \
                 patch.object(execute_plan.subprocess, "run", side_effect=installer), \
                 patch.object(execute_plan, "start_broker"), \
                 patch.object(execute_plan, "launch_application", side_effect=RuntimeError("stop fixture")) as launch:

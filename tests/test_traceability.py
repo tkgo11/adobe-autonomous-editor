@@ -60,7 +60,10 @@ class TraceabilityIntegrityTests(unittest.TestCase):
         self.assertEqual(registry["counts"]["premiere_handler_declarations"],
                          sum(1 for row in capabilities if row["id"].startswith("premiere.uxp.")))
         self.assertEqual(registry["counts"]["ae_case_declarations"],
-                         sum(1 for row in capabilities if row["id"].startswith("after-effects.extendscript.")))
+                          sum(1 for row in capabilities if row["id"].startswith("after-effects.extendscript.")))
+        self.assertEqual(registry["counts"]["live_observed_native_declarations"],
+                         sum(bool(row.get("host_observations")) for row in capabilities
+                             if row["id"].startswith(("premiere.uxp.", "after-effects.extendscript."))))
         self.assertEqual(registry["counts"]["known_gap_groups"],
                          sum(1 for row in capabilities if row["implementation_status"] == "NOT_IMPLEMENTED"))
         self.assertEqual(registry["counts"]["offline_runtime_contracts"],
@@ -75,6 +78,12 @@ class TraceabilityIntegrityTests(unittest.TestCase):
             elif row["implementation_status"] == "IMPLEMENTED_BUT_HOST_PENDING":
                 self.assertEqual(row["verification_status"], "NOT_RUN")
                 self.assertTrue(row["implementation_references"])
+            elif row["implementation_status"] == "IMPLEMENTED_SCOPED":
+                self.assertIn(row["verification_status"],
+                              {"PASS_HOST_SCOPED", "PASS_MODEL_SCOPED", "PASS_ANALYSIS_SCOPED"})
+                self.assertTrue(row["implementation_references"])
+                self.assertTrue(row["evidence"])
+                self.assertTrue(row["remaining_limitations"])
             else:
                 self.assertEqual(row["implementation_status"], "NOT_IMPLEMENTED")
                 self.assertTrue(row["remaining_limitations"])

@@ -105,6 +105,10 @@ The agent can add [captions and localization](workflows/captions-localization.md
 
 ## Runtime reference
 
+The [reference reconstruction workflow](docs/testing/reference-reconstruction.md) matches local source ranges to a supplied reference, reports missing shots, assembles an editable candidate, and compares decoded renders.
+
+Run `python runtime/discover_hosts.py --include-artifacts` to inventory installed hosts and artifacts. Add `--probe-after-effects --all-ae-pages` or `--premiere-secret-file <path>` to query live catalogs where available.
+
 | Entry point | What it handles |
 | --- | --- |
 | [Agent skill](SKILL.md) · [Codex metadata](agents/openai.yaml) | Editorial planning, execution, review, repair, and handoff |

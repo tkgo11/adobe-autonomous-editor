@@ -198,3 +198,20 @@ adobe-autonomous-editor/
 ```
 
 The top-level `SKILL.md` uses relative paths from this directory, which is why the whole directory is the installable unit.
+## Verify the installed Crafting Apps
+
+The installer uses the official release archive and publisher checksum for the
+current platform. Set `AAE_STATE_DIR` to the same machine-local directory when
+using an explicit state directory for installation and job execution. Keep that
+directory outside individual job workspaces.
+
+```sh
+python runtime/crafting_apps.py install --state-dir /absolute/machine-state --app all
+python runtime/crafting_apps.py status --state-dir /absolute/machine-state
+python tests/structured_crafting_smoke.py --state-dir /absolute/machine-state
+```
+
+Initialize a `crafting-first` job before running native MCP inspection. Install
+`runtime/requirements-mcp.txt` in the runtime Python environment for this client.
+See [the multi-engine verification record](docs/testing/multi-engine-production.md)
+for exact Windows versions, platform-specific gaps and fixture commands.

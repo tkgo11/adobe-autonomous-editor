@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from fractions import Fraction
 from pathlib import Path
 
@@ -69,10 +70,13 @@ VIDEO_COLOR_FIELDS = {
     "colorPrimaries": "color_primaries",
     "colorTransfer": "color_transfer",
     "colorSpace": "color_space",
+    "colorRange": "color_range",
 }
 
-VIDEO_FIELDS = {"width", "height", "aspectRatio", "fps", "videoCodec", "pixelFormat", "forbidBlackFrames", "forbidFreezeEvents"} | VIDEO_COLOR_FIELDS.keys()
-AUDIO_FIELDS = {"audioCodec", "sampleRate", "audioChannels", "targetLufs", "maxTruePeakDbfs", "forbidSilenceEvents"}
+VIDEO_MEASUREMENTS = {"frameCount", "constantFrameGrid", "minimumBitDepth", "alphaRequired", "decodedColor"}
+AUDIO_MEASUREMENTS = {"audioSamplesPerChannel", "continuousAudioClock"}
+VIDEO_FIELDS = {"width", "height", "aspectRatio", "fps", "videoCodec", "pixelFormat", "forbidBlackFrames", "forbidFreezeEvents"} | VIDEO_COLOR_FIELDS.keys() | VIDEO_MEASUREMENTS
+AUDIO_FIELDS = {"audioCodec", "sampleRate", "audioChannels", "targetLufs", "maxTruePeakDbfs", "forbidSilenceEvents"} | AUDIO_MEASUREMENTS
 CAPTION_LIMITS = [
     ("maxCaptionCharactersPerSecond", "caption_reading_speed", "characters_per_second"),
     ("maxCaptionLines", "caption_lines", "line_count"),
@@ -81,8 +85,10 @@ CAPTION_LIMITS = [
 
 
 BOOLEAN_FIELDS = {"audioRequired", "videoRequired", "forbidSilenceEvents", "forbidBlackFrames",
-                  "forbidFreezeEvents", "captionsRequired", "allowCaptionOverlap"}
-INTEGER_FIELDS = {"width", "height", "sampleRate", "audioChannels", "maxCaptionLines", "maxCaptionCharactersPerLine"}
+                  "forbidFreezeEvents", "captionsRequired", "allowCaptionOverlap", "constantFrameGrid",
+                  "alphaRequired", "decodedColor", "continuousAudioClock"}
+INTEGER_FIELDS = {"width", "height", "sampleRate", "audioChannels", "maxCaptionLines", "maxCaptionCharactersPerLine",
+                  "frameCount", "minimumBitDepth", "audioSamplesPerChannel"}
 DURATION_FIELDS = {"duration", "minDuration", "maxDuration"}
 TOLERANCE_FIELDS = {"fpsTolerance": "fps", "durationTolerance": "duration", "lufsTolerance": "targetLufs"}
 STRING_FIELDS = {"videoCodec", "audioCodec", "pixelFormat"} | VIDEO_COLOR_FIELDS.keys()
@@ -166,6 +172,10 @@ def load_spec(path):
                     raise ValueError(f"{name} has an invalid measurement value")
             if name in TOLERANCE_FIELDS and TOLERANCE_FIELDS[name] not in spec:
                 raise ValueError(f"{name} requires {TOLERANCE_FIELDS[name]}")
+        if spec.get("constantFrameGrid") and "fps" not in spec:
+            raise ValueError("constantFrameGrid requires fps")
+        if spec.get("decodedColor") and not VIDEO_COLOR_FIELDS.keys() & spec.keys():
+            raise ValueError("decodedColor requires at least one color criterion")
         return spec
     except (OSError, ValueError) as exc:
         raise SystemExit(f"Could not read delivery spec {path}: {exc}")
@@ -180,7 +190,7 @@ def add_check(checks, name, actual=None, expected=None, *, ok=None, state=None, 
 
 
 def requested_fields(spec, fields):
-    return any(name in spec and (not name.startswith("forbid") or spec[name]) for name in fields)
+    return any(name in spec and (name not in BOOLEAN_FIELDS or spec[name]) for name in fields)
 
 
 def spec_checks(probe, spec):
@@ -246,6 +256,115 @@ def spec_checks(probe, spec):
         target = finite_float(spec["maxDuration"])
         add_check(checks, "max_duration", duration, spec["maxDuration"], ok=None if duration is None else target is not None and duration <= target)
     return checks
+
+
+def decoded_frames(ffprobe, media, stream, fields):
+    """Yield compact decoder records without accumulating a project's frame metadata in memory."""
+    with tempfile.TemporaryFile(mode="w+b") as frames, tempfile.TemporaryFile(mode="w+b") as errors:
+        process = subprocess.run([
+            ffprobe, "-v", "error", *LOCAL_INPUT, "-select_streams", str(stream["index"]),
+            "-show_frames", "-show_entries", "frame=" + ",".join(fields),
+            "-of", "compact", str(media),
+        ], stdout=frames, stderr=errors)
+        if process.returncode or errors.tell():
+            errors.seek(max(0, errors.tell() - 2000))
+            raise ValueError(errors.read().decode(errors="replace") or "Frame decoder failed")
+        frames.seek(0)
+        for raw in frames:
+            record = raw.decode("utf-8").strip().split("|")
+            if record[0] == "frame":
+                yield dict(part.split("=", 1) for part in record[1:] if "=" in part)
+
+
+def decoded_video_checks(ffprobe, media, video, spec, checks):
+    requested = {key: spec[key] for key in VIDEO_MEASUREMENTS & spec.keys() if spec[key]}
+    if not requested:
+        return
+    wants_formats = requested.keys() & {"minimumBitDepth", "alphaRequired"}
+    color_targets = {field: spec[key] for key, field in VIDEO_COLOR_FIELDS.items() if key in spec}
+    try:
+        if video is None:
+            raise ValueError("No video stream")
+        formats = {}
+        if wants_formats:
+            response = run([ffprobe, "-v", "error", "-show_pixel_formats", "-of", "json"])
+            if response["code"]:
+                raise ValueError("FFprobe pixel format catalog unavailable")
+            formats = {row["name"]: row for row in json.loads(response["stdout"])["pixel_formats"]}
+        rate = positive_ratio(spec.get("fps")) if requested.get("constantFrameGrid") else None
+        tick = Fraction(video["time_base"]) if rate else None
+        frame_count, max_deviation, previous = 0, Fraction(0), None
+        increasing, all_alpha = True, True
+        minimum_depth = None
+        raw_depth = str(video.get("bits_per_raw_sample", ""))
+        declared_depth = int(raw_depth) if raw_depth.isdecimal() and int(raw_depth) > 0 else None
+        mismatches = 0
+        fields = ["best_effort_timestamp", "pix_fmt", *color_targets]
+        for frame in decoded_frames(ffprobe, media, video, fields):
+            if rate:
+                stamp = int(frame["best_effort_timestamp"]) * tick
+                max_deviation = max(max_deviation, abs(stamp - frame_count / rate))
+                increasing &= previous is None or stamp > previous
+                previous = stamp
+            if wants_formats:
+                pixel_format = formats[frame["pix_fmt"]]
+                depth = min(row["bit_depth"] for row in pixel_format["components"])
+                if declared_depth is not None:
+                    depth = min(depth, declared_depth)
+                minimum_depth = depth if minimum_depth is None else min(minimum_depth, depth)
+                all_alpha &= pixel_format["flags"]["alpha"] == 1
+            if requested.get("decodedColor") and any(frame.get(key) != value for key, value in color_targets.items()):
+                mismatches += 1
+            frame_count += 1
+        if not frame_count:
+            raise ValueError("No decoded video frames")
+    except (KeyError, OSError, ValueError, ZeroDivisionError) as error:
+        for name, expected in sorted(requested.items()):
+            add_check(checks, name, expected=expected, state="BLOCKED", detail=str(error))
+        return
+    if "frameCount" in requested:
+        add_check(checks, "frameCount", frame_count, spec["frameCount"], ok=frame_count == spec["frameCount"])
+    if rate:
+        tolerance = min(tick / 2, 1 / (4 * rate))
+        add_check(checks, "constantFrameGrid", {"frames": frame_count, "maxDeviationSeconds": float(max_deviation)},
+                  {"fps": str(rate), "toleranceSeconds": float(tolerance)}, ok=increasing and max_deviation <= tolerance)
+    if "minimumBitDepth" in requested:
+        add_check(checks, "minimumBitDepth", minimum_depth, spec["minimumBitDepth"], ok=minimum_depth >= spec["minimumBitDepth"])
+    if "alphaRequired" in requested:
+        add_check(checks, "alphaRequired", all_alpha, True, ok=all_alpha)
+    if "decodedColor" in requested:
+        add_check(checks, "decodedColor", {"frames": frame_count, "mismatches": mismatches}, color_targets, ok=mismatches == 0)
+
+
+def decoded_audio_checks(ffprobe, media, audio, spec, checks):
+    requested = {key: spec[key] for key in AUDIO_MEASUREMENTS & spec.keys() if spec[key]}
+    if not requested:
+        return
+    try:
+        if audio is None:
+            raise ValueError("No audio stream")
+        rate = int(audio["sample_rate"])
+        tick = Fraction(audio["time_base"])
+        samples, max_deviation = 0, Fraction(0)
+        for frame in decoded_frames(ffprobe, media, audio, ["best_effort_timestamp", "nb_samples"]):
+            if requested.get("continuousAudioClock"):
+                stamp = int(frame["best_effort_timestamp"]) * tick
+                max_deviation = max(max_deviation, abs(stamp - Fraction(samples, rate)))
+            samples += int(frame["nb_samples"])
+        if not samples:
+            raise ValueError("No decoded audio samples")
+    except (KeyError, OSError, ValueError, ZeroDivisionError) as error:
+        for name, expected in sorted(requested.items()):
+            add_check(checks, name, expected=expected, state="BLOCKED", detail=str(error))
+        return
+    if "audioSamplesPerChannel" in requested:
+        expected = spec["audioSamplesPerChannel"]
+        add_check(checks, "audioSamplesPerChannel", samples, expected, ok=samples == expected)
+    if "continuousAudioClock" in requested:
+        tolerance = tick / 2
+        add_check(checks, "continuousAudioClock", {"sampleRate": rate, "samplesPerChannel": samples,
+                                                  "maxDeviationSeconds": float(max_deviation)},
+                  {"toleranceSeconds": float(tolerance)}, ok=max_deviation <= tolerance)
 
 
 def scan_state(stream, scan):
@@ -324,6 +443,8 @@ def main():
     audio = first_stream(probe.get("data", {}), "audio")
     checks = spec_checks(probe, spec)
     report = {"media": str(media), "probe": probe, "spec": spec, "checks": checks}
+    decoded_video_checks(ffprobe, media, video, spec, checks)
+    decoded_audio_checks(ffprobe, media, audio, spec, checks)
 
     add_check(checks, "file_nonempty", nonempty_file(media), True, ok=nonempty_file(media))
     add_check(checks, "container_valid", probe["ok"], True, state=probe["state"])

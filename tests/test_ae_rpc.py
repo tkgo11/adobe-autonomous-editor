@@ -45,6 +45,7 @@ class CompItem {
 const $ = {os: process.platform === "win32" ? "Windows fixture" : "Macintosh fixture"};
 const CloseOptions = {DO_NOT_SAVE_CHANGES: 1, PROMPT_TO_SAVE_CHANGES: 2};
 const KeyframeInterpolationType = { LINEAR: 1, BEZIER: 2, HOLD: 3 };
+const TrackMatteType = { ALPHA: 1, ALPHA_INVERTED: 2, LUMA: 3, LUMA_INVERTED: 4, NO_TRACK_MATTE: 5 };
 const PropertyValueType = { SHAPE: 1, MARKER: 2, TEXT_DOCUMENT: 3, CUSTOM_VALUE: 4, OneD: 5 };
 const RQItemStatus = { QUEUED: 1, DONE: 2 };
 class Shape {}
@@ -58,7 +59,9 @@ function withItems(items) {
                 + "\nprocess.stdout.write(JSON.stringify(state));\n",
                 encoding="utf-8",
             )
-            process = subprocess.run(["node", str(script)], check=True, capture_output=True, text=True, encoding="utf-8")
+            process = subprocess.run(["node", str(script)], capture_output=True, text=True, encoding="utf-8")
+            if process.returncode:
+                raise AssertionError(process.stderr or process.stdout)
             return json.loads(result.read_text(encoding="utf-8")), json.loads(process.stdout)
 
     def test_dirty_untitled_project_never_closes(self):
@@ -68,6 +71,131 @@ app.newProject = function() { state.created = true; return app.project; };
 """)
         self.assertFalse(output["ok"])
         self.assertEqual(state, {})
+
+    def test_property_tree_pages_typed_values_and_unsupported_controls(self):
+        output, _ = self.run_plan([{"op": "inspectPropertyTree", "comp": 1, "layerId": 5,
+                                    "offset": 1, "limit": 2}], """
+const children = [
+  {name:'Skip', matchName:'skip'},
+  {name:'Amount', matchName:'amount', propertyValueType:PropertyValueType.OneD,
+   value:25, numKeys:0, canVaryOverTime:true, hasMin:true, minValue:0, hasMax:true, maxValue:100},
+  {name:'Custom', matchName:'custom', propertyValueType:PropertyValueType.CUSTOM_VALUE}
+];
+const layer = {id:5, numProperties:3, property(i){return children[i-1];}};
+withItems([new CompItem('Comp', 1, [layer])]);
+""")
+        self.assertTrue(output["ok"], output)
+        tree = output["actions"][0]["properties"]
+        self.assertEqual(tree["total"], 3)
+        self.assertEqual(tree["items"][0]["path"], [2])
+        self.assertEqual(tree["items"][0]["snapshot"]["value"], 25)
+        self.assertEqual(tree["items"][0]["maxValue"], 100)
+        self.assertIn("valueUnavailable", tree["items"][1])
+
+    def test_video_switch_uses_native_enabled_property(self):
+        output, state = self.run_plan([{"op":"setLayerSwitches", "comp":1, "layerId":5,
+                                        "videoEnabled":False}], """
+const layer = {id:5, enabled:true};
+Object.defineProperty(layer, 'videoEnabled', {set(){throw new Error('Unsupported native setter');}});
+withItems([new CompItem('Comp',1,[layer])]);
+Object.defineProperty(layer,'enabled',{get(){return true;},set(v){state.videoEnabled=v;}});
+""", fixture_scope=True)
+        self.assertTrue(output["ok"], output)
+        self.assertFalse(state["videoEnabled"])
+
+    def test_renderer_selection_rejects_unavailable_renderer(self):
+        for requested, expected in (("Classic 3D", True), ("Missing", False)):
+            output, _ = self.run_plan([{"op":"setCompProperties", "comp":1, "renderer":requested,
+                                            "shutterAngle":180,"shutterPhase":-90}], """
+const comp = new CompItem('Comp',1,[]);
+comp.renderers=['Classic 3D'];comp.renderer='Classic 3D';comp.shutterAngle=0;comp.shutterPhase=0;
+withItems([comp]);
+""", fixture_scope=True)
+            self.assertEqual(output["ok"], expected, output)
+
+    def test_project_color_reads_native_values_and_detects_ignored_setter(self):
+        host = """
+withItems([]);
+Object.assign(app.project, {workingSpace:'Rec.709 Gamma 2.4', bitsPerChannel:16,
+  linearizeWorkingSpace:true, linearBlending:false,
+  listColorProfiles(){return ['Rec.709 Gamma 2.4'];}});
+"""
+        output, _ = self.run_plan([
+            {"op": "setProjectColor", "bitsPerChannel": 32},
+            {"op": "projectInfo", "includeColorProfiles": True},
+        ], host, fixture_scope=True)
+        self.assertTrue(output["ok"], output)
+        self.assertEqual(output["actions"][0]["color"], {
+            "workingSpace": "Rec.709 Gamma 2.4", "bitsPerChannel": 32,
+            "linearizeWorkingSpace": True, "linearBlending": False,
+        })
+        self.assertEqual(output["actions"][1]["colorProfiles"], ["Rec.709 Gamma 2.4"])
+        output, _ = self.run_plan(
+            [{"op": "setProjectColor", "linearBlending": True}],
+            host + "Object.defineProperty(app.project,'linearBlending',{get(){return false;},set(v){}});",
+            fixture_scope=True,
+        )
+        self.assertFalse(output["ok"])
+        self.assertIn("linearBlending readback mismatch", output["error"])
+
+    def test_track_matte_round_trip_and_no_op_detection(self):
+        host = """
+const matte={id:7,name:'Matte'};
+const target={id:5,name:'Target',hasTrackMatte:false,trackMatteLayer:null,
+  setTrackMatte(layer,type){this.hasTrackMatte=true;this.trackMatteLayer=layer;this.trackMatteType=type;},
+  removeTrackMatte(){this.hasTrackMatte=false;this.trackMatteLayer=null;}};
+withItems([new CompItem('Comp',1,[target,matte])]);
+"""
+        attach = {"op": "setTrackMatte", "comp": 1, "layerId": 5, "matteLayerId": 7, "matteType": "luma_inverted"}
+        output, _ = self.run_plan([
+            attach,
+            {"op": "inspectComp", "comp": 1},
+            {"op": "removeTrackMatte", "comp": 1, "layerId": 5},
+        ], host, fixture_scope=True)
+        self.assertTrue(output["ok"], output)
+        attached = {"present": True, "layerId": 7, "type": "LUMA_INVERTED"}
+        self.assertEqual(output["actions"][0]["trackMatte"], attached)
+        self.assertEqual(output["actions"][1]["composition"]["layers"][0]["trackMatte"], attached)
+        self.assertEqual(output["actions"][2]["trackMatte"], {"present": False, "layerId": None, "type": None})
+        output, _ = self.run_plan([attach], host + "target.setTrackMatte=function(){};", fixture_scope=True)
+        self.assertFalse(output["ok"])
+        self.assertIn("Track matte readback mismatch", output["error"])
+
+    def test_effect_probe_batches_installed_controls_and_caps_page_size(self):
+        host="""
+const parameters=[
+ {name:'Amount',matchName:'amount',propertyValueType:PropertyValueType.OneD,value:10,numKeys:0,canVaryOverTime:true,
+  setValue(value){this.value=value;},setValueAtTime(time,value){this.keys=[time,value];this.numKeys=1;},
+  nearestKeyIndex(){return 1;},keyTime(){return this.keys[0];},keyValue(){return this.keys[1];},removeKey(){this.numKeys=0;}},
+ {name:'Mode',matchName:'mode',propertyValueType:PropertyValueType.CUSTOM_VALUE,value:null,numKeys:0}
+];
+const effectParade={canAddProperty(){return true;},addProperty(name){
+ return {name,matchName:name,numProperties:2,property(i){return parameters[i-1];},remove(){state.removed=true;}};
+}};
+const probeLayer={property(){return effectParade;}};
+const probeComposition={layers:{addSolid(){return probeLayer;}}};
+app.project={file:{fsName:path.join(base,'fixture.aep')},numItems:0,
+ items:{addComp(){return probeComposition;}}};
+app.effects=[{matchName:'effect.a',displayName:'Effect A',category:'Test'}];
+"""
+        output,state=self.run_plan([{"op":"probeEffectControls","offset":0,"limit":1}],host,managed=True)
+        self.assertTrue(output["ok"],output)
+        self.assertEqual(output["actions"][0]["effectProbe"]["items"][0]["state"],"ATTACHED")
+        self.assertEqual(output["actions"][0]["effectProbe"]["items"][0]["parameters"][0]["probeState"],"NUMERIC_MUTATION_NOT_RUN")
+        self.assertEqual(output["actions"][0]["effectProbe"]["items"][0]["parameters"][1]["probeState"],"READ_ONLY_ONLY")
+        self.assertEqual(output["actions"][0]["effectProbe"]["mutationState"],"NOT_RUN")
+        self.assertTrue(state["removed"])
+        with self.assertRaises(ValueError):
+            ae_rpc.compile_jsx({"actions":[{"op":"probeEffectControls","limit":21}]},Path("result.json"))
+
+    def test_comp_audio_gain_snapshot_uses_plan_channel_order(self):
+        output, _ = self.run_plan([{"op": "inspectComp", "comp": 1}], """
+const layer={id:5,name:'Audio',enabled:false,audioEnabled:true,
+ property(name){if(name==='ADBE Audio Group')return {property(){return {value:[-6,-3]};}};return null;}};
+withItems([new CompItem('Comp',1,[layer])]);
+""")
+        self.assertTrue(output["ok"], output)
+        self.assertEqual(output["actions"][0]["composition"]["layers"][0]["audioGainDb"], [-3, -6])
 
     def test_missing_dirty_state_fails_closed(self):
         output, state = self.run_plan([{"op": "newProject"}], """

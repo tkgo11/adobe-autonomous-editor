@@ -72,3 +72,15 @@ Cache expensive analysis across modules and deliverables:
 - caption corrections and proper nouns.
 
 Never repeat heavy analysis merely because a second deliverable uses a different workflow module.
+## Multi-engine handoffs
+
+Choose an engine per operation. Use the active capability matrix to match editable
+project properties, media formats, color and audio clocks to the brief. Register a
+structured verification action for each native checkpoint. Shared acceptance checks
+apply to every fallback, while each candidate checks its own native project state.
+Unknown outcomes pause the affected operation until its saved state is reconciled.
+
+When editorial needs a rendered VFX clip, qualify the MOV handoff with
+`runtime/prepare_intermediate.py` and keep the editable source project with the job.
+Pass the handoff receipt to FilmCraft assembly and preserve the measured source
+ranges, conversion losses and source hashes. See [multi-engine verification](../docs/testing/multi-engine-production.md).

@@ -6,7 +6,7 @@ not expressible here, the parent skill may generate a reviewed one-off JSX or us
 UI fallback, then verify the rendered result.
 """
 from __future__ import annotations
-import argparse, json, math, platform, re, subprocess, tempfile, time, uuid
+import argparse, json, math, os, platform, re, subprocess, tempfile, time, uuid
 from pathlib import Path, PurePosixPath
 
 JS_RUNTIME = r'''
@@ -43,6 +43,35 @@ JS_RUNTIME = r'''
     if(!p)return null;
     return {path:p.file?p.file.fsName:null, revision:p.revision, itemCount:p.numItems, dirty:typeof p.dirty==="boolean"?p.dirty:null};
   }
+  function projectColor(){
+    var p=app.project;
+    return {workingSpace:p.workingSpace,bitsPerChannel:p.bitsPerChannel,
+      linearizeWorkingSpace:p.linearizeWorkingSpace,linearBlending:p.linearBlending};
+  }
+  function setProjectColor(a){
+    var p=app.project, space=a.workingSpace;
+    if(space!==undefined){
+      var profiles=p.listColorProfiles(), profileFound=space==="";
+      for(var i=0;i<profiles.length;i++)if(profiles[i]===space)profileFound=true;
+      if(!profileFound)throw new Error("Color profile is unavailable: "+space);
+    }
+    if(a.bitsPerChannel!==undefined&&a.bitsPerChannel!==p.bitsPerChannel)p.bitsPerChannel=a.bitsPerChannel;
+    if(space!==undefined&&!(p.workingSpace===space||(space===""&&p.workingSpace==="None")))p.workingSpace=space;
+    var fields=["linearizeWorkingSpace","linearBlending"];
+    for(var j=0;j<fields.length;j++){
+      var field=fields[j];
+      if(a[field]!==undefined&&a[field]!==p[field])p[field]=a[field];
+    }
+    var actual=projectColor();
+    if(space!==undefined&&actual.workingSpace!==space&&!(space===""&&actual.workingSpace==="None"))
+      throw new Error("Working color space readback mismatch");
+    fields.push("bitsPerChannel");
+    for(var k=0;k<fields.length;k++){
+      var checked=fields[k];
+      if(a[checked]!==undefined&&actual[checked]!==a[checked])throw new Error(checked+" readback mismatch");
+    }
+    return actual;
+  }
   function pathKey(path){
     var key=String(path);
     return typeof $!=="undefined"&&/^Windows/i.test($.os)?key.replace(/\\/g,"/").toLowerCase():key;
@@ -75,7 +104,7 @@ JS_RUNTIME = r'''
   }
   function requireProjectScope(op){
     if(op==="projectInfo"||op==="listEffects"||op==="listFonts"||op==="newProject"||op==="openProject")return;
-    if(!PAYLOAD.jobRoot&&(op==="inspectComp"||op==="inspectProperty"))return;
+    if(!PAYLOAD.jobRoot&&(op==="inspectComp"||op==="inspectProperty"||op==="inspectPropertyTree"))return;
     if(!authorizedProject())throw new Error("Active project is outside the authorized AE job or project identity");
   }
   function closeProject(){
@@ -87,18 +116,21 @@ JS_RUNTIME = r'''
     return projectIdentity();
   }
   function projectItem(spec, onlyComp){
-    var query=typeof spec==="string"?{name:spec}:typeof spec==="number"?{id:spec}:spec;
-    if(!query||(query.id===undefined&&!query.name))throw new Error("Project item identity required");
+    var wantedName, wantedId;
+    if(typeof spec==="string")wantedName=spec;
+    else if(typeof spec==="number")wantedId=spec;
+    else if(spec){wantedName=spec.name;wantedId=spec.id;}
+    if(wantedId===undefined&&!wantedName)throw new Error("Project item identity required");
     var found=null;
     for(var i=1;i<=app.project.numItems;i++){
       var x=app.project.item(i);
       if(onlyComp&&!(x instanceof CompItem))continue;
-      if(query.id!==undefined&&x.id!==query.id)continue;
-      if(query.name!==undefined&&x.name!==query.name)continue;
-      if(found)throw new Error("Ambiguous "+(onlyComp?"composition":"project item")+": "+query.name);
+      if(wantedId!==undefined&&x.id!==wantedId)continue;
+      if(wantedName!==undefined&&x.name!==wantedName)continue;
+      if(found)throw new Error("Ambiguous "+(onlyComp?"composition":"project item")+": "+wantedName);
       found=x;
     }
-    if(!found)throw new Error((onlyComp?"Composition":"Project item")+" not found");
+    if(!found)throw new Error((onlyComp?"Composition":"Project item")+" not found: "+(wantedName||wantedId));
     return found;
   }
   function comp(spec){return projectItem(spec,true);}
@@ -111,9 +143,24 @@ JS_RUNTIME = r'''
         var effect=effects.property(j);
         names.push({name:effect.name,matchName:effect.matchName,enabled:effect.enabled});
       }
-      layers.push({id:l.id,index:i,name:l.name,inPoint:l.inPoint,outPoint:l.outPoint,startTime:l.startTime,enabled:l.enabled,parentId:l.parent?l.parent.id:null,effects:names});
+      var src=l.source;
+      var audioGain=null;
+      if(typeof l.audioEnabled==="boolean"&&l.property){
+        try{
+          var nativeAudioGain=l.property("ADBE Audio Group").property("ADBE Audio Levels").value;
+          audioGain=[nativeAudioGain[1],nativeAudioGain[0]];
+        }catch(ignore){}
+      }
+      layers.push({id:l.id,index:i,name:l.name,inPoint:l.inPoint,outPoint:l.outPoint,startTime:l.startTime,
+        enabled:l.enabled,videoEnabled:l.enabled,
+        audioEnabled:typeof l.audioEnabled==="boolean"?l.audioEnabled:null,audioGainDb:audioGain,
+        threeDLayer:typeof l.threeDLayer==="boolean"?l.threeDLayer:null,trackMatte:inspectTrackMatte(l),
+        parentId:l.parent?l.parent.id:null,effects:names,
+        sourceId:src?src.id:null,sourcePath:src&&src.file?src.file.fsName:null});
     }
-    return {id:c.id,name:c.name,width:c.width,height:c.height,pixelAspect:c.pixelAspect,duration:c.duration,frameDuration:c.frameDuration,layers:layers};
+    return {id:c.id,name:c.name,width:c.width,height:c.height,pixelAspect:c.pixelAspect,duration:c.duration,
+      frameDuration:c.frameDuration,renderer:c.renderer,renderers:c.renderers,
+      activeCameraId:c.activeCamera?c.activeCamera.id:null,layers:layers};
   }
   function layer(c,spec){
     var index=spec.index===undefined?null:Number(spec.index), found=null;
@@ -192,9 +239,16 @@ JS_RUNTIME = r'''
     throw new Error("Invalid mask mode: "+name);
   }
   function trackMatteType(name){
-    if(name===undefined||typeof TrackMatteType==="undefined")return null; var n=String(name).toUpperCase();
-    if(TrackMatteType[n]!==undefined)return TrackMatteType[n];
-    return null;
+    var n=String(name).toUpperCase();
+    return /^(ALPHA|ALPHA_INVERTED|LUMA|LUMA_INVERTED)$/.test(n)&&typeof TrackMatteType!=="undefined"&&
+      TrackMatteType[n]!==undefined?TrackMatteType[n]:null;
+  }
+  function inspectTrackMatte(l){
+    if(typeof l.hasTrackMatte!=="boolean"||typeof l.trackMatteLayer==="undefined")return null;
+    if(!l.hasTrackMatte)return {present:false,layerId:null,type:null};
+    var types=["ALPHA","ALPHA_INVERTED","LUMA","LUMA_INVERTED"], type=null;
+    for(var i=0;i<types.length;i++)if(l.trackMatteType===trackMatteType(types[i]))type=types[i];
+    return {present:true,layerId:l.trackMatteLayer?l.trackMatteLayer.id:null,type:type};
   }
   function setTextDoc(l,a){
     var tp=l.property("ADBE Text Properties").property("ADBE Text Document"); var td=tp.value;
@@ -233,7 +287,8 @@ JS_RUNTIME = r'''
     return v;
   }
   function equalValue(a,b){
-    if(typeof a==="number"&&typeof b==="number")return Math.abs(a-b)<=0.00001;
+    // Native coordinates may be rounded to single precision even though JSX uses doubles.
+    if(typeof a==="number"&&typeof b==="number")return Math.abs(a-b)<=Math.max(0.00001,Math.abs(b)*0.000000059604644775390625);
     if(a instanceof Array&&b instanceof Array){
       if(a.length!==b.length)return false;
       for(var i=0;i<a.length;i++)if(!equalValue(a[i],b[i]))return false;
@@ -281,6 +336,24 @@ JS_RUNTIME = r'''
     }
     if(!checkNativeValue(p,actual,value,input))throw new Error("Property value did not match readback");
   }
+  function inspectPropertyTree(root,a){
+    var rows=[], offset=a.offset||0, limit=a.limit||100, total=root.numProperties||0;
+    var basePath=a.path||[];
+    for(var i=offset+1;i<=total&&rows.length<limit;i++){
+      var p=root.property(i), row={index:i,name:p.name,matchName:p.matchName,
+        path:basePath.concat([i]),numProperties:p.numProperties||0};
+      if(!row.numProperties){
+        try{row.snapshot=inspectProperty(p);}catch(err){row.valueUnavailable=String(err);}
+        row.canVaryOverTime=p.canVaryOverTime===true;
+        row.canSetExpression=p.canSetExpression===true;
+        row.hasMin=p.hasMin===true;row.hasMax=p.hasMax===true;
+        if(row.hasMin)row.minValue=p.minValue;
+        if(row.hasMax)row.maxValue=p.maxValue;
+      }
+      rows.push(row);
+    }
+    return {total:total,offset:offset,limit:limit,items:rows};
+  }
   function keyIndex(p,spec){
     var key=spec.keyIndex!==undefined?Number(spec.keyIndex):p.nearestKeyIndex(Number(spec.time));
     if(!isFinite(key)||Math.floor(key)!==key||key<1||key>p.numKeys)throw new Error("Keyframe index out of range");
@@ -312,6 +385,54 @@ JS_RUNTIME = r'''
     if(a.rotation!==undefined){var r=tr.property("ADBE Rotate Z")||tr.property("ADBE Rotation");if(!r)throw new Error("Rotation property not found");r.setValue(a.rotation);}
     if(a.opacity!==undefined)tr.property("ADBE Opacity").setValue(a.opacity);
   }
+  function setTimeRemapFrames(c,l,a){
+    var frames=a.sourceFrames,inPoint=a.inPoint,outPoint=a.outPoint;
+    if(!(frames instanceof Array)||frames.length<2||frames.length>600)
+      throw new Error("Time Remap requires between 2 and 600 source frames");
+    if(!l.canSetTimeRemapEnabled||l.timeRemapEnabled||!l.source||!l.hasVideo||
+       l.startTime!==0||l.stretch!==100)
+      throw new Error("Time Remap requires a new unstretched video layer with startTime zero");
+    if(typeof inPoint!=="number"||typeof outPoint!=="number"||!isFinite(inPoint)||!isFinite(outPoint)||
+       inPoint<0||outPoint<=inPoint)
+      throw new Error("Time Remap requires explicit increasing target inPoint and outPoint");
+    var step=c.frameDuration, sourceStep=l.source.frameDuration;
+    var tolerance=step/10000, first=Math.round(inPoint/step);
+    if(!isFinite(sourceStep)||Math.abs(sourceStep-step)>tolerance||
+       Math.abs(first*step-inPoint)>tolerance||Math.abs((first+frames.length)*step-outPoint)>tolerance||
+       outPoint>c.duration+tolerance)
+      throw new Error("Time Remap target must match the source cadence and layer frame range");
+    var times=[], values=[];
+    for(var i=0;i<frames.length;i++){
+      var value=frames[i], jump=i?value-frames[i-1]:0;
+      if(typeof value!=="number"||!isFinite(value)||value!==Math.floor(value)||value<0||
+         value*sourceStep>=l.source.duration-tolerance||jump<0||jump>3)
+        throw new Error("Time Remap source frame is outside the forward source range");
+      times.push((first+i)*step);
+      values.push(value*sourceStep);
+    }
+    l.timeRemapEnabled=true;
+    l.outPoint=outPoint;
+    l.inPoint=inPoint;
+    var property=l.property("ADBE Time Remapping");
+    if(!property||!l.timeRemapEnabled)throw new Error("Native Time Remap unavailable");
+    property.setValuesAtTimes(times,values);
+    for(var k=property.numKeys;k>0;k--){
+      var keyTime=property.keyTime(k), offset=Math.round(keyTime/step)-first;
+      if(offset<0||offset>=times.length||Math.abs(keyTime-times[offset])>tolerance)property.removeKey(k);
+    }
+    if(property.numKeys!==frames.length||Math.abs(l.inPoint-inPoint)>tolerance||
+       Math.abs(l.outPoint-outPoint)>tolerance)
+      throw new Error("Native Time Remap changed the layer span or key count");
+    var linear=KeyframeInterpolationType.LINEAR;
+    for(var n=1;n<=property.numKeys;n++){
+      property.setInterpolationTypeAtKey(n,linear,linear);
+      if(Math.abs(property.keyTime(n)-times[n-1])>tolerance||
+         Math.abs(property.keyValue(n)-values[n-1])>tolerance||
+         property.keyInInterpolationType(n)!==linear||property.keyOutInterpolationType(n)!==linear)
+        throw new Error("Native Time Remap key differs from the frame map");
+    }
+    return inspectProperty(property);
+  }
   function selectQueueItem(index){
     var queue=app.project.renderQueue, n=Number(index===undefined?1:index);
     if(!isFinite(n)||Math.floor(n)!==n||n<1||n>queue.numItems)throw new Error("Render queue index out of range");
@@ -329,7 +450,8 @@ JS_RUNTIME = r'''
     var queue=app.project.renderQueue, pending=[], paths={}, i,j;
     for(i=1;i<=queue.numItems;i++){
       var rq=queue.item(i);
-      if(!rq.render&&rq.status!==RQItemStatus.QUEUED)continue;
+      // After Effects may leave the render flag set on completed saved items.
+      if(rq.status===RQItemStatus.DONE||(!rq.render&&rq.status!==RQItemStatus.QUEUED))continue;
       selectQueueItem(i);
       if(rq.status!==RQItemStatus.QUEUED)throw new Error("Job render item is not ready");
       var outputs=[];
@@ -394,6 +516,43 @@ JS_RUNTIME = r'''
     }
     return page;
   }
+  function probeEffectControls(action){
+    if(!PAYLOAD.jobRoot||!authorizedProject()||app.project.numItems!==0)
+      throw new Error("Effect probing requires an empty owned disposable AE project");
+    var catalog=app.effects, rows=[], offset=Number(action.offset||0), limit=Number(action.limit||10);
+    if(!catalog||typeof catalog.length!=="number")return {available:false,items:[]};
+    var composition=app.project.items.addComp("Effect Probe",64,64,1,1,24);
+    var layer=composition.layers.addSolid([0.5,0.5,0.5],"Probe Layer",64,64,1,1);
+    for(var index=offset;index<Math.min(catalog.length,offset+limit);index++){
+      var entry=catalog[index], row={index:index,matchName:entry.matchName,displayName:entry.displayName,
+        category:entry.category,state:"UNTESTED",parameters:[]}, effect=null;
+      try{
+        var parade=layer.property("ADBE Effect Parade");
+        if(!parade.canAddProperty(row.matchName))throw new Error("canAddProperty returned false");
+        effect=parade.addProperty(row.matchName);
+        if(!effect||effect.matchName!==row.matchName)throw new Error("Attached effect identity differs");
+        for(var parameterIndex=1;parameterIndex<=effect.numProperties;parameterIndex++){
+          var parameter=effect.property(parameterIndex), item={index:parameterIndex,name:parameter.name,
+            matchName:parameter.matchName,valueType:String(parameter.propertyValueType),state:"INSPECTED",
+            canVaryOverTime:parameter.canVaryOverTime===true,canSetExpression:parameter.canSetExpression===true};
+          try{
+            var value=parameter.value;
+            item.snapshot=serializeValue(parameter.propertyValueType,value);
+            item.keyCount=parameter.numKeys;
+            if(typeof value==="number"&&isFinite(value)&&parameter.propertyValueType===PropertyValueType.OneD){
+              item.probeState="NUMERIC_MUTATION_NOT_RUN";
+            }else item.probeState="READ_ONLY_ONLY";
+          }catch(parameterError){item.state="INSPECTION_ERROR";item.error=String(parameterError);}
+          row.parameters.push(item);
+        }
+        row.state="ATTACHED";
+      }catch(error){row.state="FAILED";row.error=String(error);}
+      try{if(effect)effect.remove();}catch(cleanupError){row.cleanupError=String(cleanupError);}
+      rows.push(row);
+    }
+    return {available:true,offset:offset,limit:limit,total:catalog.length,items:rows,
+      mutationState:"NOT_RUN",reason:"Attached only to a disposable scratch layer. Parameter mutation requires a separately rendered verification fixture."};
+  }
   function inspectFonts(action){
     if(!app.fonts||!app.fonts.allFonts)return {available:false, reason:"Fonts API requires a compatible After Effects host"};
     var families=app.fonts.allFonts, total=0;
@@ -424,12 +583,19 @@ JS_RUNTIME = r'''
   function doAction(a){
     var c,l,p,e,rq,om,indices,details={op:a.op,ok:true};
     switch(a.op){
-      case "projectInfo": details.project=projectIdentity();details.hostVersion=app.version;details.hostBuild=app.buildName;break;
+      case "projectInfo": details.project=projectIdentity();details.hostVersion=app.version;details.hostBuild=app.buildName;
+        details.color=projectColor();
+        if(a.includeColorProfiles===true)details.colorProfiles=app.project.listColorProfiles();
+        break;
+      case "setProjectColor":
+        details.color=setProjectColor(a);details.workingSpace=details.color.workingSpace;break;
       case "listEffects": details.effects=inspectEffects(a);break;
+      case "probeEffectControls": details.effectProbe=probeEffectControls(a);break;
       case "listFonts": details.fonts=inspectFonts(a);break;
       case "inspectRenderQueue": details.renderQueue=inspectRenderQueue(a);break;
       case "inspectComp": details.composition=inspectComp(comp(a.comp));break;
       case "inspectProperty": c=comp(a.comp);l=layer(c,a);details.property=inspectProperty(prop(l,a.path));break;
+      case "inspectPropertyTree": c=comp(a.comp);l=layer(c,a);details.properties=inspectPropertyTree(prop(l,a.path||[]),a);break;
       case "newProject":
         requireReplaceableProject();
         if(!app.newProject()||!app.project||app.project.file||app.project.numItems!==0)throw new Error("New project was not created");
@@ -455,7 +621,13 @@ JS_RUNTIME = r'''
       case "addSolidLayer": c=comp(a.comp); l=c.layers.addSolid(a.color||[1,1,1],a.name||"Solid",Number(a.width||c.width),Number(a.height||c.height),Number(a.pixelAspect||1),Number(a.duration||c.duration));break;
       case "addNullLayer": c=comp(a.comp); l=c.layers.addNull(Number(a.duration||c.duration)); if(a.name)l.name=a.name;break;
       case "addShapeLayer": c=comp(a.comp); l=c.layers.addShape(); if(a.name)l.name=a.name;break;
-      case "addCamera": c=comp(a.comp); l=c.layers.addCamera(a.name||"Camera",a.center||[c.width/2,c.height/2]);break;
+      case "addCamera":
+        c=comp(a.comp);l=c.layers.addCamera(a.name||"Camera",a.center||[c.width/2,c.height/2]);
+        if(a.oneNode===true){
+          l.autoOrient=AutoOrientType.NO_AUTO_ORIENT;
+          if(l.autoOrient!==AutoOrientType.NO_AUTO_ORIENT)throw new Error("One-node camera readback mismatch");
+        }
+        break;
       case "addLight": c=comp(a.comp); l=c.layers.addLight(a.name||"Light",a.center||[c.width/2,c.height/2]);break;
       case "setLayerTiming": c=comp(a.comp);l=layer(c,a);if(a.startTime!==undefined)l.startTime=Number(a.startTime);if(a.inPoint!==undefined)l.inPoint=Number(a.inPoint);if(a.outPoint!==undefined)l.outPoint=Number(a.outPoint);if(a.stretch!==undefined)l.stretch=Number(a.stretch);break;
       case "setTransform": c=comp(a.comp);l=layer(c,a);setTransform(l,a);break;
@@ -463,7 +635,7 @@ JS_RUNTIME = r'''
         c=comp(a.comp);l=layer(c,a);
         if(a.threeDLayer!==undefined)l.threeDLayer=!!a.threeDLayer;if(a.motionBlur!==undefined)l.motionBlur=!!a.motionBlur;if(a.adjustmentLayer!==undefined)l.adjustmentLayer=!!a.adjustmentLayer;
         if(a.guideLayer!==undefined)l.guideLayer=!!a.guideLayer;if(a.shy!==undefined)l.shy=!!a.shy;if(a.solo!==undefined)l.solo=!!a.solo;if(a.enabled!==undefined)l.enabled=!!a.enabled;
-        if(a.collapseTransformation!==undefined)l.collapseTransformation=!!a.collapseTransformation;if(a.locked!==undefined)l.locked=!!a.locked;if(a.audioEnabled!==undefined)l.audioEnabled=!!a.audioEnabled;
+        if(a.collapseTransformation!==undefined)l.collapseTransformation=!!a.collapseTransformation;if(a.locked!==undefined)l.locked=!!a.locked;if(a.audioEnabled!==undefined)l.audioEnabled=!!a.audioEnabled;if(a.videoEnabled!==undefined)l.enabled=a.videoEnabled;
         if(a.label!==undefined)l.label=Number(a.label);if(a.blendingMode!==undefined){var blend=BlendingMode[String(a.blendingMode)];if(blend===undefined)throw new Error("Invalid blending mode: "+a.blendingMode);l.blendingMode=blend;}break;
       case "setTextDocument": c=comp(a.comp);l=layer(c,a);setTextDoc(l,a);break;
       case "setProperty": c=comp(a.comp);l=layer(c,a);p=prop(l,a.path);writeValue(p,a.value,a.time);break;
@@ -486,10 +658,24 @@ JS_RUNTIME = r'''
       case "setMaskPath": c=comp(a.comp);l=layer(c,a);var mm=targetMask(l,a);p=mm.property("ADBE Mask Shape");if(a.time!==undefined)p.setValueAtTime(Number(a.time),shapeFrom(a.shape));else p.setValue(shapeFrom(a.shape));break;
       case "setMaskProperties": c=comp(a.comp);l=layer(c,a);var mp=targetMask(l,a);if(a.opacity!==undefined)mp.property("ADBE Mask Opacity").setValue(Number(a.opacity));if(a.feather!==undefined)mp.property("ADBE Mask Feather").setValue(a.feather);if(a.expansion!==undefined)mp.property("ADBE Mask Offset").setValue(Number(a.expansion));if(a.inverted!==undefined)mp.inverted=!!a.inverted;break;
       case "enableTimeRemap": c=comp(a.comp);l=layer(c,a);l.timeRemapEnabled=a.enabled!==false;break;
+      case "setTimeRemapFrames": c=comp(a.comp);l=layer(c,a);details.property=setTimeRemapFrames(c,l,a);break;
       case "setCompWorkArea": c=comp(a.comp);if(a.start!==undefined)c.workAreaStart=Number(a.start);if(a.duration!==undefined)c.workAreaDuration=Number(a.duration);break;
-      case "setCompProperties": c=comp(a.comp);if(a.duration!==undefined)c.duration=Number(a.duration);if(a.frameRate!==undefined)c.frameRate=Number(a.frameRate);if(a.displayStartTime!==undefined)c.displayStartTime=Number(a.displayStartTime);if(a.motionBlur!==undefined)c.motionBlur=!!a.motionBlur;break;
+      case "setCompProperties":
+        c=comp(a.comp);
+        if(a.renderer!==undefined){
+          var availableRenderers=c.renderers, rendererFound=false;
+          for(var rendererIndex=0;rendererIndex<availableRenderers.length;rendererIndex++)
+            if(availableRenderers[rendererIndex]===a.renderer)rendererFound=true;
+          if(!rendererFound)throw new Error("Composition renderer unavailable: "+a.renderer);
+          c.renderer=a.renderer;
+          if(c.renderer!==a.renderer)throw new Error("Composition renderer readback mismatch");
+        }
+        if(a.duration!==undefined)c.duration=Number(a.duration);if(a.frameRate!==undefined)c.frameRate=Number(a.frameRate);if(a.displayStartTime!==undefined)c.displayStartTime=Number(a.displayStartTime);if(a.motionBlur!==undefined)c.motionBlur=!!a.motionBlur;
+        if(a.shutterAngle!==undefined){c.shutterAngle=a.shutterAngle;if(c.shutterAngle!==a.shutterAngle)throw new Error("Shutter angle readback mismatch");}
+        if(a.shutterPhase!==undefined){c.shutterPhase=a.shutterPhase;if(c.shutterPhase!==a.shutterPhase)throw new Error("Shutter phase readback mismatch");}
+        break;
       case "addMarker": c=comp(a.comp);l=layer(c,a);p=l.property("ADBE Marker");var mv=new MarkerValue(a.comment||"");if(a.chapter)mv.chapter=a.chapter;if(a.url)mv.url=a.url;p.setValueAtTime(Number(a.time),mv);break;
-      case "addEffect": c=comp(a.comp);l=layer(c,a);e=l.property("ADBE Effect Parade").addProperty(a.matchName);if(a.name)e.name=a.name;break;
+      case "addEffect": c=comp(a.comp);l=layer(c,a);e=l.property("ADBE Effect Parade").addProperty(a.matchName);if(a.effectName||a.name)e.name=a.effectName||a.name;break;
       case "setEffectProperty":
         c=comp(a.comp);l=layer(c,a);var fx=l.property("ADBE Effect Parade");
         e=propertySelection(fx,a.effectIndex===undefined?a.effectName:Number(a.effectIndex),"effect",a.effectName);
@@ -500,8 +686,24 @@ JS_RUNTIME = r'''
       case "setParent": c=comp(a.comp);l=layer(c,a);l.parent=layer(c,{name:a.parentName,index:a.parentIndex});break;
       case "reorderLayer": c=comp(a.comp);l=layer(c,a);if(a.beforeName||a.beforeIndex)l.moveBefore(layer(c,{name:a.beforeName,index:a.beforeIndex}));else if(a.afterName||a.afterIndex)l.moveAfter(layer(c,{name:a.afterName,index:a.afterIndex}));else if(a.position==="beginning")l.moveToBeginning();else if(a.position==="end")l.moveToEnd();else throw new Error("reorderLayer target required");break;
       case "replaceSource": c=comp(a.comp);l=layer(c,a);if(!l.replaceSource)throw new Error("Layer does not support replaceSource");l.replaceSource(item(a.item),a.fixExpressions!==false);break;
-      case "setTrackMatte": c=comp(a.comp);l=layer(c,a);var matte=layer(c,{name:a.matteName,index:a.matteIndex});var mt=trackMatteType(a.matteType);if(!l.setTrackMatte||mt===null)throw new Error("Track matte API unavailable");l.setTrackMatte(matte,mt);break;
-      case "removeTrackMatte": c=comp(a.comp);l=layer(c,a);if(!l.removeTrackMatte)throw new Error("Track matte API unavailable");l.removeTrackMatte();break;
+      case "setTrackMatte":
+        c=comp(a.comp);l=layer(c,a);
+        var matte=layer(c,{name:a.matteName,index:a.matteIndex,layerId:a.matteLayerId}), mt=trackMatteType(a.matteType);
+        if(!l.setTrackMatte||mt===null)throw new Error("Track matte API unavailable");
+        if(l.id===matte.id)throw new Error("A layer cannot matte itself");
+        l.setTrackMatte(matte,mt);
+        details.trackMatte=inspectTrackMatte(l);
+        if(!details.trackMatte||!details.trackMatte.present||details.trackMatte.layerId!==matte.id||l.trackMatteType!==mt)
+          throw new Error("Track matte readback mismatch");
+        break;
+      case "removeTrackMatte":
+        c=comp(a.comp);l=layer(c,a);
+        if(!l.removeTrackMatte)throw new Error("Track matte API unavailable");
+        l.removeTrackMatte();
+        details.trackMatte=inspectTrackMatte(l);
+        if(!details.trackMatte||details.trackMatte.present||l.trackMatteLayer!==null)
+          throw new Error("Track matte removal readback mismatch");
+        break;
       case "queueRender":
         c=comp(a.comp);var queue=app.project.renderQueue, previousCount=queue.numItems;
         rq=queue.items.add(c);
@@ -521,7 +723,13 @@ JS_RUNTIME = r'''
         if(a.settings)om.setSettings(a.settings);
         if(a.path)ownedQueue[itemNumber].paths[moduleNumber]=setRenderOutput(rq,moduleNumber,a.path);
         break;
-      case "renderQueueRender": details.artifacts=renderOwnedQueue();break;
+      case "renderQueueRender":
+        if(a.serial===true){
+          if(typeof app.setMultiFrameRenderingConfig!=="function"||app.setMultiFrameRenderingConfig(false,100)===false)
+            throw new Error("Host did not accept single-frame render configuration");
+          details.multiFrameRendering="OFF";
+        }
+        details.artifacts=renderOwnedQueue();break;
       case "executeMenuCommand": details.state=executeVerifiedMenu(a);break;
       default: throw new Error("Unsupported AE action: "+a.op);
     }
@@ -535,7 +743,7 @@ JS_RUNTIME = r'''
       var nextAction=PAYLOAD.actions[i];
       requireProjectScope(nextAction.op);
       currentAction=nextAction;
-      var standalone=/^(newProject|openProject|closeProject|save|saveAs|renderQueueRender|projectInfo|listEffects|listFonts|inspectRenderQueue|inspectComp|inspectProperty)$/.test(currentAction.op);
+      var standalone=/^(newProject|openProject|closeProject|save|saveAs|renderQueueRender|projectInfo|listEffects|listFonts|inspectRenderQueue|inspectComp|inspectProperty|inspectPropertyTree|probeEffectControls)$/.test(currentAction.op);
       if(standalone&&openedUndo){openedUndo=false;app.endUndoGroup();}
       if(!standalone&&!openedUndo){app.beginUndoGroup(PAYLOAD.undoGroup||"Autonomous Editor");openedUndo=true;}
       result.actions.push(doAction(currentAction));
@@ -582,12 +790,65 @@ def _prepare_plan(plan: dict, *, allow_menu_commands: bool = False) -> dict:
         op = action["op"]
         if op not in SUPPORTED_OPERATIONS:
             raise ValueError(f"Unsupported AE action: {op}")
-        if op in {"listEffects", "listFonts", "inspectRenderQueue"}:
+        if op == "projectInfo" and "includeColorProfiles" in action and type(action["includeColorProfiles"]) is not bool:
+            raise ValueError("includeColorProfiles must be boolean")
+        if op == "renderQueueRender" and "serial" in action and type(action["serial"]) is not bool:
+            raise ValueError("serial must be boolean")
+        if op == "setTimeRemapFrames":
+            frames = action.get("sourceFrames")
+            if (not isinstance(frames, list) or not 2 <= len(frames) <= 600
+                    or any(type(frame) is not int or not 0 <= frame <= 108_000 for frame in frames)
+                    or any(not 0 <= end - start <= 3 for start, end in zip(frames, frames[1:]))):
+                raise ValueError("Time Remap requires a bounded forward source frame list")
+            start, end = action.get("inPoint"), action.get("outPoint")
+            if type(start) not in (int, float) or type(end) not in (int, float) or not 0 <= start < end <= 1e308:
+                raise ValueError("Time Remap requires explicit finite increasing layer times")
+        if op == "addCamera" and "oneNode" in action and type(action["oneNode"]) is not bool:
+            raise ValueError("oneNode must be boolean")
+        if op == "addEffect" and "effectName" in action and (
+            not isinstance(action["effectName"], str) or not action["effectName"].strip()
+        ):
+            raise ValueError("effectName must be a nonempty string")
+        if op == "setProjectColor":
+            if not {"workingSpace", "bitsPerChannel", "linearizeWorkingSpace", "linearBlending"} & action.keys():
+                raise ValueError("setProjectColor requires at least one color setting")
+            if "workingSpace" in action and not isinstance(action["workingSpace"], str):
+                raise ValueError("workingSpace must be a string")
+            if "bitsPerChannel" in action and (type(action["bitsPerChannel"]) is not int or action["bitsPerChannel"] not in (8, 16, 32)):
+                raise ValueError("bitsPerChannel must be 8, 16 or 32")
+            for field in ("linearizeWorkingSpace", "linearBlending"):
+                if field in action and type(action[field]) is not bool:
+                    raise ValueError(f"{field} must be boolean")
+        if op == "setTrackMatte":
+            matte_type = action.get("matteType")
+            if not isinstance(matte_type, str) or matte_type.upper() not in {"ALPHA", "ALPHA_INVERTED", "LUMA", "LUMA_INVERTED"}:
+                raise ValueError("setTrackMatte requires an alpha or luma matte type")
+            if "matteLayerId" in action and (type(action["matteLayerId"]) is not int or action["matteLayerId"] < 1):
+                raise ValueError("matteLayerId must be a positive native layer ID")
+        if op == "setCompProperties":
+            if "renderer" in action and (not isinstance(action["renderer"], str) or not action["renderer"]):
+                raise ValueError("renderer must be a nonempty native renderer name")
+            for field, low, high in (("shutterAngle", 0, 720), ("shutterPhase", -360, 360)):
+                if field in action and (type(action[field]) not in (int, float) or not low <= action[field] <= high):
+                    raise ValueError(f"{field} must be within [{low}, {high}]")
+        if op in {"listEffects", "listFonts", "inspectRenderQueue", "inspectPropertyTree", "probeEffectControls"}:
             for name, low, high in (("offset", 0, 100000), ("limit", 1, 500)):
                 if name in action and (type(action[name]) is not int or not low <= action[name] <= high):
                     raise ValueError(f"{op} {name} must be an integer from {low} to {high}")
+            if op == "probeEffectControls" and action.get("limit", 10) > 20:
+                raise ValueError("probeEffectControls limit cannot exceed 20")
         if op == "executeMenuCommand" and action.get("authorized") is True and not allow_menu_commands:
             raise ValueError("AE menu commands require separate operator authorization")
+        if op == "inspectPropertyTree":
+            path = action.get("path", [])
+            if not isinstance(path, list) or not all(isinstance(part, str) and part or type(part) is int and part > 0 for part in path):
+                raise ValueError("inspectPropertyTree requires a native property path array")
+        if op == "setLayerSwitches":
+            for field in ("audioEnabled", "videoEnabled", "enabled"):
+                if field in action and type(action[field]) is not bool:
+                    raise ValueError(f"{field} must be boolean")
+            if "videoEnabled" in action and "enabled" in action and action["videoEnabled"] != action["enabled"]:
+                raise ValueError("enabled and videoEnabled must agree")
         if op in {"setProperty", "addKeyframe", "inspectProperty", "setExpression"}:
             path = action.get("path")
             if not isinstance(path, list) or not path or not all(
@@ -642,7 +903,16 @@ def compile_jsx(plan: dict, result_file: Path, *, allow_menu_commands: bool = Fa
     return _compiled_script(prepared, result_file, uuid.uuid4().hex)
 
 
-def dispatch_command(afterfx: str, jsx_path: Path, *, system: str) -> list[str]:
+def dispatch_command(afterfx: str, jsx_path: Path, *, system: str, mode: str = "desktop") -> list[str]:
+    if mode not in {"desktop", "headless"}:
+        raise ValueError("AAE_AFTERFX_DISPATCH must be desktop or headless")
+    if mode == "headless":
+        if system != "Windows":
+            raise ValueError("The After Effects console dispatcher requires Windows")
+        console = Path(afterfx).with_suffix(".com")
+        if not console.is_file():
+            raise ValueError(f"After Effects console launcher not found: {console}")
+        return [str(console), "-noui", "-m", "-r", str(jsx_path.resolve())]
     if system == "Windows":
         return [afterfx, "-r", str(jsx_path.resolve())]
     if system == "Darwin":
@@ -682,10 +952,11 @@ def dispatch(afterfx: str, jsx_path: Path, result_path: Path, timeout: float, *,
         return failure("INVALID_DISPATCH", str(exc))
 
     try:
-        with tempfile.TemporaryDirectory(prefix="aae-ae-dispatch-") as directory:
+        with tempfile.TemporaryDirectory(prefix="aae-ae-dispatch-", ignore_cleanup_errors=True) as directory:
             immutable_script = Path(directory).resolve() / "dispatch.jsx"
             immutable_script.write_text(jsx, encoding="utf-8")
-            command = dispatch_command(afterfx, immutable_script, system=platform.system())
+            command = dispatch_command(afterfx, immutable_script, system=platform.system(),
+                                       mode=os.environ.get("AAE_AFTERFX_DISPATCH", "desktop"))
             process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return wait_for_result(process, result_path, plan, execution_id, timeout, failure)
     except (OSError, ValueError) as exc:
