@@ -90,4 +90,8 @@ The two-second UHD PQ composition stalled in multi-frame rendering. After Effect
 
 Media Encoder Dynamic Link exported the same editable AEP as 12-bit 4K60 Rec.2100 PQ ProRes 4444 XQ, with 12 decoded frames and 9,600 stereo PCM samples per channel at 48 kHz. A full-raster comparison of the direct Dynamic Link control measured minimum frame SSIM 0.999788 and zero full-rate channel RMSE against the reference. The integrated reconstruction command subsequently built and reopened its AEP, rendered through Dynamic Link and returned `DELIVERED` under the PQ brief. See `%TEMP%/aae-pq-integrated/pq-linked-run.json`.
 
+The two-second integrated retry also returned `DELIVERED`. The editable project reopened and the same Dynamic Link preset preserved all 120 frames at 3840×2160 and 60/1 with zero timestamp deviation, Rec.2100 PQ tags, 12-bit 4:4:4 video, and 96,000 stereo PCM samples per channel at 48 kHz. Independent comparison measured minimum full-raster SSIM 0.999788 and zero full-rate RMSE on both channels. See `%TEMP%/aae-pq-integrated/pq-linked-full-run.json` and `pq-linked-full-independent.json` in the same folder.
+
+A resumed delivery of the 12-frame control rejected an H.264 candidate for mismatched color tags, pixel format and codec. After the encoder session closed, the next authorized ProRes PQ preset passed with all 12 frames, per-frame SSIM 1.0 and zero full-rate audio RMSE against the verified master. See `%TEMP%/aae-pq-integrated/pq-encoder-retry-run.json`.
+
 Production HDR grading, geometry-aware relighting, general choreography and effects reconstruction, face and body tracking, and creative approval remain open.
