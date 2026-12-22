@@ -310,15 +310,15 @@ class Executor:
                 if sha256_file(Path(executable)) != binary_digest:
                     raise ValueError(f"{engine}-cli changed during execution")
                 return {**result, "command": a["op"], "version": version, "binarySha256": binary_digest}
-            try:
-                executable = self.crafting_executable(engine)
-            except (OSError, ValueError) as exc:
-                return {"ok": False, "outcome": "NOT_DISPATCHED", "error": str(exc)}
             argv = a.get("argv")
             if not isinstance(argv, list) or not argv or not all(
                 isinstance(x, (str, int, float)) and not isinstance(x, bool) for x in argv
             ):
                 return {"ok": False, "outcome": "NOT_DISPATCHED", "error": f"{engine} action requires a non-empty argv array"}
+            try:
+                executable = self.crafting_executable(engine)
+            except (OSError, ValueError) as exc:
+                return {"ok": False, "outcome": "NOT_DISPATCHED", "error": str(exc)}
             return run_crafting_cli(
                 executable,
                 [str(x) for x in argv],

@@ -919,7 +919,8 @@ def main():
                     result = executor.primitive({"engine": "filmcraft", "argv": ["inspect", "sequence"]})
                 check(result["ok"] and result["json"]["args"] == ["inspect", "sequence"], "FilmCraft execution-plan engine failed")
                 empty_crafting = executor.primitive({"engine": "filmcraft", "argv": []})
-                check(not empty_crafting["ok"] and "non-empty" in empty_crafting["error"], "empty FilmCraft action was executed")
+                check(not empty_crafting["ok"] and empty_crafting["outcome"] == "NOT_DISPATCHED"
+                      and "non-empty" in empty_crafting["error"], "empty FilmCraft action was not rejected during validation")
                 executor.env = {"tools": {}}
                 with mock.patch.object(execute_plan, "find_adobe_tool", return_value=None):
                     unavailable = executor.activate_premiere_fallback()
