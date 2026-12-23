@@ -1,2 +1,2 @@
 # Optional motion analysis. Native AE project authoring uses the existing dispatcher.
-opencv-python-headless>=4.10,<5
+opencv-python-headless>=5.1,<6
